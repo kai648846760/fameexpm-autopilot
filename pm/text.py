@@ -11,7 +11,9 @@ SIDE_RE = re.compile(r"(?<=[。！？!?；;\n])[ \t]*(另外(?!的|[一两二三
 VAGUE_RE = re.compile(r"(?<![没所])有空(?=时|的时候|了|再|就|帮|看|回|处理)|抽空|方便的(?:时候|话)|尽快|(?<!请)稍后|晚点|asap", re.I)
 # i-have-adhd 第 8、10 条：开场白、结尾客套、大惊小怪、套话。原文在 skills/FameexPM/reference/i-have-adhd
 HEAD_RE = re.compile(r"^(?:\s*(?:【[^】\n]*】|@\S+))*\s*")
-OPEN_RE = re.compile(r"(?:[A-Za-z][\w.]{0,15}\s*)?(?:你好|您好|早(?:上好)?(?=[，,。！!～~])|哈喽|嗨|hi\b|hello\b|在吗|打扰(?:一下|了|下))[^\n，,。！!～~]{0,4}(?:[，,。！!～~\n]|$)"
+# 一句基本问好保留，去掉它再看后面是不是直接说事
+HELLO_RE = re.compile(r"(?:[A-Za-z][\w.]{0,15}\s*)?(?:你好|您好|早(?:上好)?|上午好|下午好|哈喽|嗨|hi|hello)(?:[，,。！!～~\s]+|$)", re.I)
+OPEN_RE = re.compile(r"(?:在吗|打扰(?:一下|了|下))[^\n，,。！!～~]{0,4}(?:[，,。！!～~\n]|$)"
                      r"|(?:(?:好的|好嘞|当然(?:可以)?|没问题|收到|明白了?)[，,。！!～~\s]*)?(?:让我(?:来|先|们|看)|下面(?:我|是|为)|接下来我(?:来|会|将)|我来(?:帮|给|为|说|解释|看|梳理|总结|回答)|我(?:先)?看(?:了)?一下[，,。])"
                      r"|关于(?:你|您)(?:的|刚|问|提|说)|(?:这是(?:个|一个)|这个问题(?:问得)?|问得)(?:很|非常)?好|(?:首先)?感谢(?:你|您)?的?(?:提问|提醒|反馈)", re.I)
 CLOSE_RE = re.compile(r"随时(?:都)?(?:可以)?(?:再)?(?:找|联系|问|告诉|跟|和|@)\s*我|随时(?:沟通|联系|交流)|希望(?:这|以上|对你|对您|能)[^\n。]{0,8}(?:帮助|帮到|有用)"
@@ -50,7 +52,12 @@ def problems(t, limit=None):
     m = VAGUE_RE.search(quoted)
     if m:
         out.append("时间说不准（「%s」）：写清几号几点前，没有硬时间就写「不急」" % m.group(0))
-    for rx, s, why in ((OPEN_RE, HEAD_RE.sub("", quoted, count=1), "开场白（「%s」）：删掉，第一行直接写答案或要对方做什么"),
+    body = HEAD_RE.sub("", quoted, count=1)
+    hello = HELLO_RE.match(body)
+    body = body[hello.end():] if hello else body
+    if hello and not body.strip():
+        out.append("只有问好：把事情写在同一条里")
+    for rx, s, why in ((OPEN_RE, body, "开场白（「%s」）：删掉，第一行直接写答案或要对方做什么"),
                        (CLOSE_RE, quoted, "结尾客套（「%s」）：删掉，写完就停；还有事没完就写下一步"),
                        (ALARM_RE, quoted, "语气（「%s」）：平铺直叙，写什么不对、为什么、怎么办"),
                        (FLUFF_RE, quoted, "套话（「%s」）：删掉，直接说事")):

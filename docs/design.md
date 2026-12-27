@@ -18,6 +18,7 @@ Send me、需求群、私聊、文档评论、妙记 ── user-lark-cli watch 
 | `pm/pool.py` | 需求池：名下的需求、状态、回填 |
 | `pm/kb.py` | 查规则、写现行规则 |
 | `pm/lark.py`、`pm/agents.py` | 唯一碰 user-lark-cli、Paseo 的地方 |
+| `install.sh`、`scripts/tools.sh` | 一条命令装齐工具、扫码、认人、填知识库、启动 |
 | `prompts/`、`skills/FameexPM/` | 助理的开工说明和每一步怎么做 |
 
 ## 为什么这样

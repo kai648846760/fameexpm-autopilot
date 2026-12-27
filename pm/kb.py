@@ -6,9 +6,10 @@ import re
 import subprocess
 import time
 
-from pm.lark import LarkError
+from pm.lark import AuthError, LarkError
 from pm.settings import state_dir
 
+WIKI_RE = re.compile(r"^(?:https?://[^/\s]+/wiki/)?([A-Za-z0-9]{20,})(?:[/?#]\S*)?$")
 DOCX_RE = re.compile(r"\[\*\*([^\]*]+)\*\*\]\((https?://[^)\s#]+/docx/([A-Za-z0-9]{20,}))\)")
 
 
@@ -33,6 +34,20 @@ class KB:
             f.unlink()
 
     # ---- 规则页在知识库里的位置
+    def inspect(self, url):
+        """产品填的地址能不能用 → {title, url, edit}；不能用就说清为什么。"""
+        m = WIKI_RE.search(url.strip())
+        if not m:
+            raise LarkError("要知识库页面的链接，长这样：https://….larksuite.com/wiki/…")
+        try:
+            n = self.lark.read("wiki", "node-get", m.group(1))
+            can = self.lark.read("drive", "perm-me", n["url"]).get("can") or {}
+        except AuthError:
+            raise
+        except LarkError as e:
+            raise LarkError("打不开这个页面，请它的主人把你加进知识库：%s" % str(e)[:160])
+        return {"title": n["title"], "url": n["url"], "edit": bool(can.get("edit"))}
+
     def root(self, create=False):
         """「业务规则现状」那一页 → 节点；配置里的页面换了就重新找。"""
         url = self.k["wiki_url"]

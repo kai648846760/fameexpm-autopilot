@@ -132,10 +132,53 @@ def cmd_pause(a):
     print("全部暂停了：不再处理、不再发消息" if a.cmd == "pause" else "恢复了")
 
 
+def cmd_setup(a):
+    """安装时问的那一步。定过的不再问，--again 重新问。"""
+    cfg = settings.load()
+    k = kb.KB(cfg, Lark(cfg["tools"]["lark"]), Store())
+    chosen, now = "wiki_url" in (settings.read_local().get("knowledge") or {}), cfg["knowledge"]["wiki_url"]
+
+    def use(url, save=True):
+        n = k.inspect(url)
+        if save:
+            settings.put("knowledge.wiki_url", n["url"])
+        print("知识库：%s %s%s" % (n["title"], n["url"], "" if n["edit"] else "\n你只能看不能改，写不进新规则：请它的主人给你编辑权限"))
+
+    if a.wiki or a.check or (chosen and not a.again):
+        if not a.wiki and chosen and not now:
+            return print("没用知识库（要用：python3 pm.py setup --again）")
+        return use(a.wiki or now, save=bool(a.wiki))
+    if not sys.stdin.isatty():
+        raise LarkError("这里不能提问，用 --wiki 链接 直接给")
+    print("业务规则存在哪个飞书知识库？粘贴页面链接后回车。")
+    print("直接回车 = 用默认的 %s\n输入 0 = 先不用知识库" % now)
+    while True:
+        s = input("知识库链接：").strip()
+        if s == "0":
+            settings.put("knowledge.wiki_url", "")
+            return print("先不用。以后要用，在飞书里发 #知识库 链接")
+        try:
+            return use(s or now)
+        except AuthError:
+            raise
+        except LarkError as e:
+            print("%s\n再粘一次，或输入 0 跳过。" % e)
+
+
 def cmd_config(a):
     import json
+    try:
+        if a.action == "get":
+            v = settings.get(a.key or "")
+            return print(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
+        if a.action == "set":
+            print("%s = %s\n重启后生效：scripts/service.sh restart" % (a.key, settings.put(a.key or "", a.value or "")))
+            return
+    except (KeyError, ValueError) as e:
+        print("没改成：%s" % (e.args[0] if e.args else e))
+        return 1
     bad = settings.unknown(settings.read_local())
-    if a.show:
+    if a.action == "show":
         print(json.dumps(settings.load(), ensure_ascii=False, indent=1))
     print("\n".join("要改：" + x for x in bad) or "local.json 没有问题")
     return 1 if bad else 0
@@ -212,8 +255,14 @@ def main(argv=None):
     add("relay", cmd_relay, "把话转给另一个需求的 agent", 1, True)
     add("pause", cmd_pause, "全部停下（飞书不通时也能用）")
     add("resume", cmd_pause, "恢复")
-    x = add("config", cmd_config, "检查 local.json")
-    x.add_argument("--show", action="store_true")
+    x = add("config", cmd_config, "看、改、检查配置：config set web.pre https://…")
+    x.add_argument("action", nargs="?", choices=["check", "show", "get", "set"], default="check")
+    x.add_argument("key", nargs="?")
+    x.add_argument("value", nargs="?")
+    x = add("setup", cmd_setup, "填知识库地址（安装时会问）")
+    x.add_argument("--wiki")
+    x.add_argument("--again", action="store_true")
+    x.add_argument("--check", action="store_true")
     add("reset-identity", cmd_reset, "换人用：收起旧状态，重新认人")
     a = p.parse_args(argv)
     if getattr(a, "req", "x") is None and a.cmd not in ("kb",) and not (a.cmd == "pool" and a.action == "list"):

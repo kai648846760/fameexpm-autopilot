@@ -40,4 +40,4 @@ description: FameEX 产品同学跟需求的全流程：收需求、调研、写
 
 ## 看页面
 
-用 `playwright-cli`，一个需求一个会话，看完立刻 `close`。TEST、PRE 打不开就告诉产品，不猜页面长什么样。
+只用 `playwright-cli`，不用别的浏览器工具。Web 验收、看竞品、上线检查都照 [reference/web.md](reference/web.md)。打不开就告诉产品，不猜页面长什么样。

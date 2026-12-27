@@ -1,41 +1,78 @@
 #!/bin/bash
 # 产品助理的安装和自查（只支持 macOS）。
-#   ./install.sh                装：查工具 → 飞书登录 → 认出你是谁 → 建工作区 → 启动。可以重复跑。
+#   ./install.sh                装：补齐工具 → 飞书扫码 → 认出你是谁 → 填知识库地址 → 启动。可以重复跑，做过的会跳过。
 #   ./install.sh --check        只查，不改任何东西
+#   ./install.sh --wiki 链接    知识库地址直接给，不问
 #   ./install.sh --no-service   装，但不启动常驻任务
-# 仓库要放在 <工作区>/project/fameexpm-autopilot。
+# 仓库要放在 <工作区>/project/fameexpm-autopilot。工具都装在自己的用户目录，不要管理员密码。
 set -u
 REPO="$(cd "$(dirname "$0")" && pwd -P)"; WS="$(cd "$REPO/../.." && pwd -P)"
-MODE=install; SERVICE=1
-for a in "$@"; do case "$a" in
-  --check) MODE=check ;; --no-service) SERVICE=0 ;;
-  -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  *) echo "不认识的参数：$a" >&2; exit 2 ;; esac; done
+MODE=install; SERVICE=1; WIKI=""
+while [ $# -gt 0 ]; do case "$1" in
+  --check) MODE=check ;; --no-service) SERVICE=0 ;; --wiki) WIKI="${2:-}"; shift ;;
+  -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "不认识的参数：$1" >&2; exit 2 ;; esac; shift; done
 [ "$(uname -s)" = Darwin ] || { echo "只支持 macOS" >&2; exit 2; }
 PY=/usr/bin/python3; pm() { "$PY" -I -B "$REPO/pm.py" "$@"; }
 FAILS=0; ok() { echo "  [好]   $*"; }; warn() { echo "  [注意] $*"; }; bad() { echo "  [不行] $*"; FAILS=$((FAILS+1)); }
+finish() {
+  echo; [ "$FAILS" = 0 ] && { echo "结果：可以用了。$1"; exit 0; }
+  echo "结果：有 $FAILS 项不行。处理完再跑一次 ./install.sh，做过的会跳过"; exit 1
+}
+. "$REPO/scripts/tools.sh"
 
-echo "== 工具"
-"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null && ok "python3" || bad "缺 python3：终端运行 xcode-select --install"
-SP="$(bash "$REPO/scripts/service.sh" path)"
-run_clean() { env -i HOME="$HOME" PATH="$SP" LANG=en_US.UTF-8 "$@" >/dev/null 2>&1; }      # 按常驻任务的环境试
-run_clean user-lark-cli --version && ok "user-lark-cli $(user-lark-cli --version | awk '{print $NF}')" || bad "缺 user-lark-cli，先装它（见 README）"
-PASEO=/Applications/Paseo.app/Contents/Resources/bin/paseo
-if [ ! -x "$PASEO" ]; then bad "缺 Paseo：从 paseo.sh 下载，放进「应用程序」"
-elif run_clean "$PASEO" ls --json; then ok "Paseo 在运行"; else bad "Paseo 没在运行：打开一次 Paseo"; fi
-CONF="$(pm config --show 2>&1)" && ok "配置没有问题" || bad "local.json 要改：$(echo "$CONF" | grep -E '要改|Error' | head -3)"
-BACK="$(echo "$CONF" | "$PY" -I -c 'import json,sys; t=sys.stdin.read(); print(json.loads(t[:t.rindex("}")+1])["agent"]["provider"].split("/")[0])' 2>/dev/null || echo claude)"
-case "$BACK" in claude|codex) run_clean "$BACK" --version && ok "后端 $BACK" || bad "缺 $BACK 命令行，装好并登录" ;; *) warn "后端是 ${BACK}，请自己确认在 Paseo 里能用" ;; esac
-command -v playwright-cli >/dev/null 2>&1 && ok "playwright-cli" || warn "没有 playwright-cli：看不了网页，验收那步用不上"
-
-echo "== 飞书登录"
-if command -v user-lark-cli >/dev/null 2>&1; then
-  if ! WHO="$(pm whoami 2>&1)" && [ "$MODE" = install ]; then echo "  用手机飞书扫码："; user-lark-cli auth login; WHO="$(pm whoami 2>&1)"; fi
-  if pm whoami >/dev/null 2>&1; then echo "$WHO" | sed 's/^/  /'; case "$WHO" in *没认出*) warn "名下没有需求也能装，状态在 Send me 里会说" ;; *) ok "认出来了" ;; esac
-  else bad "没登录成：$(echo "$WHO" | head -2)"; fi
+echo "== 1/5 工具"
+if ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+  [ "$MODE" = install ] && xcode-select --install 2>/dev/null
+  bad "缺 python3：在弹出的窗口里点「安装」，装完再跑一次"; finish
 fi
+ok "python3"
+BACK="$(pm config get agent.provider 2>/dev/null | cut -d/ -f1)"; BACK="${BACK:-claude}"
+# need <命令> <干什么用>：没有就装
+need() {
+  local f; f="$(echo "$1" | tr - _)"
+  if "has_$f"; then ok "$1（$2）"
+  elif [ "$MODE" = check ]; then bad "缺 $1（$2），或者太旧：运行 ./install.sh"
+  else echo "  正在装 $1（$2）…"; "add_$f" && "has_$f" && ok "$1 装好了" || bad "$1 没装成：多半是网络，开代理再跑一次"; fi
+}
+need node "网页驱动要用"
+need playwright-cli "看网页、Web 验收"
+need user-lark-cli "用你的账号操作飞书"
+case "$BACK" in claude|codex) need "$BACK" "助理用的模型" ;; *) warn "后端是 ${BACK}，请自己确认在 Paseo 里能用" ;; esac
+need paseo "助理在里面跑"
+if has_playwright_cli; then
+  if web_ok; then ok "浏览器能打开"
+  elif [ "$MODE" = install ] && echo "  正在装浏览器…" && playwright-cli install-browser && web_ok; then ok "浏览器装好了"
+  else bad "浏览器打不开：装一个 Google Chrome 再跑一次"; fi
+fi
+if has_paseo; then
+  if ! "$PASEO" ls --json >/dev/null 2>&1 && [ "$MODE" = install ]; then
+    echo "  正在打开 Paseo…"; env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin open -a "$APPS/Paseo.app"
+    for _ in $(seq 30); do "$PASEO" ls --json >/dev/null 2>&1 && break; sleep 2; done
+  fi
+  "$PASEO" ls --json >/dev/null 2>&1 && ok "Paseo 在运行" || bad "Paseo 没在运行：打开它，按提示走完第一次设置"
+fi
+if [ "$BACK" = claude ] && has_claude; then
+  if ! claude auth status >/dev/null 2>&1 && [ "$MODE" = install ] && [ -t 0 ]; then echo "  登录 Claude Code，按提示在浏览器里点同意："; claude auth login; fi
+  claude auth status >/dev/null 2>&1 && ok "Claude Code 已登录" || bad "Claude Code 没登录：运行 claude auth login"
+fi
+[ "$FAILS" = 0 ] || finish
 
-echo "== 工作区 $WS"
+echo "== 2/5 飞书登录"
+if ! WHO="$(pm whoami 2>&1)" && [ "$MODE" = install ]; then
+  echo "  用手机飞书扫下面的码（没带手机就按回车，用浏览器登录）："; user-lark-cli auth login; WHO="$(pm whoami 2>&1)"
+fi
+if ! pm whoami >/dev/null 2>&1; then bad "没登录成：$(echo "$WHO" | head -2)"; finish; fi
+echo "$WHO" | sed 's/^/  /'
+case "$WHO" in *没认出*) warn "也能装。在需求池「产品负责人」填上自己，5 分钟内会认到" ;; *) ok "认出来了" ;; esac
+
+echo "== 3/5 知识库"
+if [ "$MODE" = check ]; then OUT="$(pm setup --check 2>&1)" && ok "$OUT" || bad "$OUT"
+elif [ -n "$WIKI" ]; then pm setup --wiki "$WIKI" && ok "知识库定了" || bad "这个知识库地址用不了"
+else pm setup && ok "知识库定了" || bad "知识库还没定"; fi
+OUT="$(pm config check 2>&1)" && ok "配置没有问题" || bad "$OUT"
+
+echo "== 4/5 工作区 $WS"
 [ "$REPO" = "$WS/project/fameexpm-autopilot" ] && ok "仓库位置" || bad "仓库要在 <工作区>/project/fameexpm-autopilot"
 # link <位置> <相对目标>：缺了就建；已经有别的东西就不动，只提示
 link() {
@@ -48,15 +85,14 @@ link "$WS/AGENTS.md" project/fameexpm-autopilot/workspace/AGENTS.md
 link "$WS/skills/FameexPM" ../project/fameexpm-autopilot/skills/FameexPM
 [ "$MODE" = check ] || mkdir -p "$WS/product_task"
 [ -d "$WS/product_task" ] && ok "product_task/" || bad "缺 product_task/（运行 ./install.sh）"
-
-echo "== 自检"
 OUT="$("$PY" -I -B "$REPO/tests/run.py" 2>&1)" && ok "$(echo "$OUT" | tail -1)" || bad "$(echo "$OUT" | tail -5)"
 
-echo "== 常驻任务"
-if [ "$SERVICE" = 0 ]; then warn "按要求没管常驻任务"
-else
-  if [ "$MODE" = install ]; then [ "$FAILS" = 0 ] && bash "$REPO/scripts/service.sh" install || warn "上面还有不行的，先不启动"; fi
-  bash "$REPO/scripts/service.sh" status >/dev/null && ok "在跑" || bad "没在跑"
-fi
-echo
-[ "$FAILS" = 0 ] && { echo "结果：可以用了。去飞书看自己和自己的聊天"; exit 0; } || { echo "结果：有 $FAILS 项不行，处理完再跑一次"; exit 1; }
+echo "== 5/5 启动"
+if [ "$SERVICE" = 0 ]; then warn "按要求没管常驻任务"; finish "启动：scripts/service.sh install"; fi
+SP="$(bash "$REPO/scripts/service.sh" path)"           # 常驻任务看不到终端的设置，按它的环境试一遍
+for t in user-lark-cli playwright-cli; do
+  env -i HOME="$HOME" PATH="$SP" LANG=en_US.UTF-8 "$t" --version >/dev/null 2>&1 && ok "常驻任务里能用 $t" || bad "常驻任务里用不了 $t"
+done
+if [ "$MODE" = install ]; then [ "$FAILS" = 0 ] && bash "$REPO/scripts/service.sh" install || warn "上面还有不行的，先不启动"; fi
+bash "$REPO/scripts/service.sh" status >/dev/null && ok "在跑" || bad "没在跑"
+finish "去飞书看自己和自己的聊天，它会说认出了谁"

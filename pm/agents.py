@@ -65,7 +65,7 @@ class Agents:
             args += ["--mode", a["mode"]]
         if a["model"]:
             args += ["--model", a["model"]]
-        for k, v in dict(ENV, FPM_REQ=req, **{k: os.environ[k] for k in ("FPM_STATE", "FPM_LOCAL") if k in os.environ}).items():
+        for k, v in dict(ENV, FPM_REQ=req, PATH=os.environ.get("PATH", ""), **{k: os.environ[k] for k in ("FPM_STATE", "FPM_LOCAL") if k in os.environ}).items():
             args += ["--env", "%s=%s" % (k, v)]
         d = self._json(*args, prompt, timeout=150)
         aid = d.get("agentId") or d.get("id") or (d.get("agent") or {}).get("id")

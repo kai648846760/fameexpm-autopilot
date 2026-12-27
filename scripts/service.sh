@@ -5,9 +5,10 @@ set -uo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 LABEL=com.fameexpm.gateway; DOMAIN="gui/$(id -u)"; PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
+PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 service_path() {
-  local fixed="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Paseo.app/Contents/Resources/bin" extra="" t p d
-  for t in user-lark-cli node claude codex gbrain; do
+  local fixed="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Paseo.app/Contents/Resources/bin" extra="" t p d
+  for t in user-lark-cli playwright-cli node claude codex gbrain; do
     p="$(command -v "$t" 2>/dev/null)" || continue
     case "$p" in /*) ;; *) continue ;; esac
     d="$(dirname "$p")"

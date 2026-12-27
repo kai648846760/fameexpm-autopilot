@@ -43,6 +43,14 @@ DEFAULTS = {
         "use_gbrain": False,    # 本机装了 gbrain 的可以打开，当补充来源
         "cache_hours": 12,
     },
+    # ---- 看网页、Web 验收：只用 playwright-cli
+    "web": {
+        "test": "https://www.dvmkgi.vip",
+        "pre": "https://www.azmgb.com/zh-CN",
+        "prod": "https://www.fameex.com",
+        "headed": False,        # True = 打开看得见的浏览器窗口
+        "viewport": [1440, 900],
+    },
     # ---- 任务看板
     "board": {
         "enabled": True,
@@ -104,6 +112,43 @@ def local_path():
 def read_local():
     p = local_path()
     return json.loads(p.read_text("utf-8")) if p.exists() else {}
+
+
+def get(path):
+    """按「knowledge.wiki_url」这样的写法取生效的值。"""
+    v = load()
+    for k in path.split("."):
+        if not isinstance(v, dict) or k not in v:
+            raise KeyError("没有这一项：%s" % path)
+        v = v[k]
+    return v
+
+
+def put(path, value):
+    """改一项，写进 local.json。value 是文字的按默认值的类型转。→ 写进去的值"""
+    base, keys = DEFAULTS, path.split(".")
+    for k in keys:
+        if not isinstance(base, dict) or k not in base:
+            raise KeyError("没有这一项：%s" % path)
+        base = base[k]
+    if isinstance(base, dict):
+        raise ValueError("%s 是一组，写到具体哪一项" % path)
+    if isinstance(value, str) and not isinstance(base, str):
+        value = {"true": True, "false": False}.get(value.lower()) if isinstance(base, bool) else json.loads(value)
+    d = read_local()
+    at = d
+    for k in keys[:-1]:
+        at = at.setdefault(k, {})
+    at[keys[-1]] = value
+    bad = unknown(d)
+    if bad or value is None:
+        raise ValueError("；".join(bad) or "只能写 true 或 false")
+    p = local_path()
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n", "utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+    return value
 
 
 def load():

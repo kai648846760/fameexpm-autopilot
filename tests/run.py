@@ -588,6 +588,47 @@ def t_settings():
     assert len(settings.unknown({"knowlege": {}, "agent": {"max_running": "3"}})) == 2
 
 
+def t_config_put():
+    p = settings.local_path()
+    try:
+        settings.put("knowledge.wiki_url", "https://x/wiki/A")
+        settings.put("agent.max_running", "5"); settings.put("web.headed", "true")
+        assert settings.get("agent.max_running") == 5 and settings.get("web.headed") is True and settings.get("web.pre")
+        assert oct(p.stat().st_mode)[-3:] == "600"
+        for k, v in (("knowlege.x", "1"), ("web", "x"), ("web.headed", "也许"), ("agent.max_running", "多")):
+            try:
+                settings.put(k, v)
+            except (KeyError, ValueError):
+                continue
+            raise AssertionError("没拦住 %s" % k)
+        assert settings.unknown(settings.read_local()) == []
+    finally:
+        p.unlink()
+
+
+def t_wiki_command():
+    g, lk, ag = world()
+    tok, old = "W" * 27, g.cfg["knowledge"]["wiki_url"]
+    read = lk.read
+
+    def fake(*a, **k):
+        if a[:2] == ("wiki", "node-get"):
+            if a[2] != tok and a[2] not in old:
+                raise LarkError("no permission")
+            return {"title": "规则", "url": "https://x.larksuite.com/wiki/" + a[2]}
+        return {"can": {"edit": a[2].endswith(tok)}} if a[1] == "perm-me" else read(*a, **k)
+    lk.read = fake
+    try:
+        g.event(msg("#知识库")); assert "只能看" in lk.cards[-1]["body"]
+        g.event(msg("#知识库 https://x.larksuite.com/wiki/" + "Z" * 27)); assert "用不了" in lk.cards[-1]["title"] and g.cfg["knowledge"]["wiki_url"] == old
+        g.event(msg("#知识库 https://example.com/a")); assert "用不了" in lk.cards[-1]["title"]
+        g.event(msg("#知识库 https://x.larksuite.com/wiki/%s?from=a" % tok))
+        assert "换好了" in lk.cards[-1]["title"] and settings.get("knowledge.wiki_url").endswith(tok) and g.cfg["knowledge"]["wiki_url"].endswith(tok)
+        g.event(msg("#知识库里追踪委托怎么算")); assert len(g.st.read("queue")) == 1
+    finally:
+        settings.local_path().exists() and settings.local_path().unlink()
+
+
 def t_kb():
     g, lk, ag = world()
     docs = {"root": [{"title": "业务规则现状", "nodeToken": "R", "spaceId": "S"}], "R": [{"title": "合约", "nodeToken": "P", "spaceId": "S", "url": "u/P"}]}
@@ -621,9 +662,10 @@ def t_prompts_and_docs():
                 t = open(os.path.join(d, f), encoding="utf-8").read()
                 m = bad.search(t)
                 assert not m, "%s 里有「%s」" % (os.path.join(d, f), m.group(0))
-    s = open(os.path.join(ROOT, "skills/FameexPM/SKILL.md"), encoding="utf-8").read()
-    for link in re.findall(r"\]\(([^)]+\.md)\)", s):
-        assert os.path.exists(os.path.join(ROOT, "skills/FameexPM", link)), link
+    for d, _, fs in os.walk(os.path.join(ROOT, "skills")):
+        for f in fs:
+            for link in re.findall(r"\]\(([^)]+\.md)\)", open(os.path.join(d, f), encoding="utf-8").read()):
+                assert os.path.exists(os.path.join(d, link)), link
 
 
 def main():

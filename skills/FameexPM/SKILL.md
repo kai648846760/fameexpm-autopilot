@@ -20,7 +20,7 @@ description: FameEX 产品同学跟需求的全流程：收需求、调研、写
 | 待上线、APP待发版、已上线 | [stages/09-release.md](stages/09-release.md) | 产品给了生产验收结论 |
 | 上线满 7 天、30 天 | [stages/10-lookback.md](stages/10-lookback.md) | 产品定了：继续 / 调整 / 收 |
 
-每次开工先读 [reference/speaking.md](reference/speaking.md)。同事提要求时读 [reference/refuse.md](reference/refuse.md)。
+每次开工先读 [reference/speaking.md](reference/speaking.md)：写给人看的每个字，包括回复和评论，都严格按它来。同事提要求时读 [reference/refuse.md](reference/refuse.md)。
 
 ## 每个阶段都一样的
 

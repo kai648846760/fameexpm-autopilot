@@ -154,18 +154,20 @@ class Talk:
                 return True
         return False
 
-    def send(self, req, text, chat=None, user=None, reply_to=None, quote=None, owner_said=None, check=False):
+    def send(self, req, text, chat=None, user=None, reply_to=None, quote=None, owner_said=None, check=False, comment=None):
         """默认先给使用者看（草稿）。直接发的只有两种：答案在本需求 PRD 里写明了（给出原文，这里去文档里核对）；使用者亲口让发的。"""
         text = T.AI_TAIL_RE.sub("", text.strip()).strip()
-        if not (chat or user or reply_to):
-            raise Refused(FAIL, "没说发给谁：--chat 群、--user 人，或 --reply-to 哪条消息")
+        if not (chat or user or reply_to or comment):
+            raise Refused(FAIL, "没说发给谁：--chat 群、--user 人、--reply-to 哪条消息，或 --comment 哪条文档评论")
+        if comment and (chat or user or reply_to):
+            raise Refused(FAIL, "--comment 只回文档评论，不和 --chat、--user、--reply-to 一起用")
         if self.st.read("pause").get("all") or req in (self.st.read("pause").get("reqs") or []):
             raise Refused(PAUSED, "暂停着，没发")
         bad = T.problems(text, self.cfg["outreach"]["dm_max" if user else "group_max"])
         if bad:
             raise Refused(REWRITE, "没发，先改：\n- " + "\n- ".join(bad))
         why = self._must_ask(req, text, quote, owner_said)
-        if not why and not reply_to and not owner_said and not clock.in_hours(self.cfg):
+        if not why and not (reply_to or comment) and not owner_said and not clock.in_hours(self.cfg):
             raise Refused(HOURS, "现在不是工作时间，主动找人等到上班。用 pm.py wake 约到那时再发；回复别人的不受限")
         new = [m for m in self.st.read("queue").values() if m["req"] == req and m["state"] == "queued" and m["kind"] in ("owner", "colleague")]
         if new:
@@ -173,6 +175,11 @@ class Talk:
         if check:
             return "检查通过，%s" % ("会先给产品看：" + why if why else "会直接发")
         d = {"req": req, "text": text, "chat": chat, "user": user, "reply_to": reply_to}
+        if comment:                                         # 只回本需求 PRD 里的评论
+            row = pool.one(self.lark, self.cfg, req)
+            if not row or not row["doc_token"]:
+                raise Refused(FAIL, "需求池里没有这个需求的文档，不知道回哪篇的评论")
+            d.update(comment=comment, doc=row["doc"])
         if why:
             raise Refused(DRAFTED, "已经挂成草稿 %s 等产品点头（%s）。不用再发，他回了会告诉你" % (self.draft(d, why), why))
         return "已发出（%s）" % self._out(d)
@@ -200,7 +207,7 @@ class Talk:
             did = "D%d" % (max([int(k[1:]) for k in box] or [0]) + 1)
             box[did] = dict(d, state="open", at=time.time(), why=why)
         body = "**要发给%s的，回「发」就发出去**\n%s\n\n为什么先问你：%s\n不发回「不发」，要改就直接说怎么改。" % (
-            "同事" if d["user"] else "群里", d["text"], why)
+            "同事" if d["user"] else "文档评论" if d.get("comment") else "群里", d["text"], why)
         mid = self.card("%s 待你确认 %s" % (d["req"], did), body, "orange", urgent=True, req=d["req"], draft=did)
         self.board.say(d["req"], "待你确认 %s：\n%s\n\n回「发 %s」发出去，回「不发 %s」作废。" % (did, d["text"], did, did))
         with self.st.edit("drafts") as box:
@@ -235,7 +242,11 @@ class Talk:
         return "草稿 %s 产品说不发，作废了" % did if no else None
 
     def _out(self, d):
-        key = hashlib.sha1(("%s|%s|%s|%s" % (d["req"], d.get("chat") or d.get("user"), d.get("reply_to"), d["text"])).encode()).hexdigest()[:24]
+        key = hashlib.sha1(("%s|%s|%s|%s" % (d["req"], d.get("chat") or d.get("user"), d.get("reply_to") or d.get("comment"), d["text"])).encode()).hexdigest()[:24]
+        if d.get("comment"):
+            rid = self.lark.reply_comment(d["doc"], d["comment"], "%s\n（%s）" % (d["text"], self.sig))
+            self.st.log("outbox", dict(d, mid=rid))
+            return rid
         mid, chat = self.lark.send("%s\n（%s）" % (d["text"], self.sig), d.get("chat"), d.get("user"), d.get("reply_to"), key)
         self.st.mine(mid, kind="out", req=d["req"], chat=chat)
         self.st.log("outbox", dict(d, mid=mid, chat=chat))

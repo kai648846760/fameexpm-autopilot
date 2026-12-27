@@ -13,10 +13,8 @@ HELP = """**对着卡片引用回复**，就是对那个需求说话；或以 `#
 - `#状态`：在跟哪些、等你定什么
 - `#PR-01234 这里改成…`：对某个需求说
 - `#想做一个…`：记需求、问规则、问任何事
-- `#开始 PR-01234` / `#结束 PR-01234`：跟进 / 不跟了
-- `#暂停 PR-01234` / `#继续 PR-01234`
-- `#全部暂停` / `#全部继续`
-- `#知识库`：看规则存在哪；`#知识库 链接`：换地方
+- `#开始 PR-01234`：跟进它。`#结束`、`#暂停`、`#继续` 一样写；全停发 `#全部暂停`
+- `#知识库`：看规则存在哪；后面带链接就是换地方
 不带 `#`、也没引用卡片的，我都不看，这里照样能当记事本用。
 在任务看板的评论里直接说也行，不用带 `#`。"""
 CMD_RE = re.compile(r"^(状态|帮助|全部暂停|全部继续|知识库|停|开始|结束|暂停|继续|不发|发)(?=$|[\s:：，,。]|(?:PR|TR|PM|XBUG)|[Dd]\d)[\s:：，,。]*(.*)$", re.S)
@@ -302,6 +300,8 @@ class Router:
     # ================================ 文档评论、妙记
     def notice(self, e):
         """认得出是哪个需求的才转。字段名各版本略有不同，整条拿来找。"""
+        if T.ai_signed(e.get("text")):                  # 别人的助理写的评论不自动接，免得两边来回
+            return None
         s = str(e)
         tr = self.tracked()
         req = next((r for r, x in tr.items() if x["doc_token"] and x["doc_token"] in s), None) or next((r for r in pool.req_ids(s) if r in tr), None)
@@ -310,5 +310,5 @@ class Router:
         if e["type"].startswith("minutes"):
             t = "会议妙记生成了：%s\n用 user-lark-cli minutes detail 读总结、待办和逐字稿，按 SKILL 第 5 步整理结论和 Todo。" % s[:600]
         else:
-            t = "需求文档有新评论：%s\n用 user-lark-cli docs comments <文档> 看全文再处理。%s" % (s[:600], WARN)
+            t = "需求文档有新评论：%s\n先用 user-lark-cli docs comments <文档> 看全文和评论 ID，再用 pm.py send --comment 评论ID 回。%s" % (s[:600], WARN)
         return queue.put(self.st, req, "colleague", t, key=e.get("eventId"))

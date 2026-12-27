@@ -13,7 +13,7 @@ sys.path.insert(0, ROOT)
 TMP = tempfile.TemporaryDirectory(prefix="fpm-test-")
 os.environ["FPM_STATE"], os.environ["FPM_LOCAL"] = os.path.join(TMP.name, "s"), os.path.join(TMP.name, "none.json")
 
-from pm import clock, data, device, gateway, kb, pool, prompt, queue, settings  # noqa: E402
+from pm import clock, data, device, gateway, kb, pool, prompt, queue, route, settings  # noqa: E402
 from pm import text as T  # noqa: E402
 from pm.agents import AgentError, PaseoDown  # noqa: E402
 from pm.gateway import BYPASS_RE, Gateway  # noqa: E402
@@ -72,6 +72,8 @@ class FakeLark:
             return [{"项目ID": "PR-01001", "上线时间": "2027-01-10 00:00"}] if "PR-01001" in flt else []
         m = re.match(r"需求ID is (\S+)", flt)
         return [r for r in self.pool if (r["需求ID"] == m.group(1) if m else r["产品负责人*"][0]["id"] in flt)]
+
+    def reply_comment(self, doc, cid, text): self._chk("send"); self.sent.append({"doc": doc, "comment": cid, "text": text}); return self._id()
 
     def row_update(self, base, table, rid, fields):
         r = next(r for r in self.pool if r["record_id"] == rid)
@@ -364,6 +366,19 @@ def t_send_quote_direct():
     assert lk.sent[0]["text"].endswith("（甲 AI）") and lk.sent[0]["reply_to"] == "5"
 
 
+def t_doc_comment_reply():
+    g, lk, ag = world()
+    s = g.talk.send
+    s("PR-01001", "旧仓位按老算法，到平仓为止。", comment="77", quote="旧仓位按老算法计算，直到平仓为止")
+    assert lk.sent[0]["comment"] == "77" and "DocPR01001" in lk.sent[0]["doc"] and lk.sent[0]["text"].endswith("（甲 AI）")
+    refused(7, s, "PR-01001", "旧仓位也换新算法。", comment="78")
+    refused(5, s, "PR-01001", "感谢提醒！我们会完善。", comment="78")
+    refused(1, s, "PR-01001", "旧仓位按老算法。", comment="78", chat=GROUP)
+    assert "文档评论" in lk.cards[-1]["body"] and len(lk.sent) == 1
+    g.event(msg("发", parent=lk.cards[-1]["id"]))
+    assert len(lk.sent) == 2 and lk.sent[1]["comment"] == "78"
+
+
 def t_send_without_proof_is_draft():
     g, lk, ag = world()
     s = g.talk.send
@@ -474,6 +489,7 @@ def t_doc_notice():
     g, lk, ag = world()
     g.event({"type": "drive.notice.comment_add_v1", "eventId": "e1", "token": g.reqs["PR-01001"]["doc_token"], "text": "这里不对"})
     g.event({"type": "drive.notice.comment_add_v1", "eventId": "e2", "token": "别的文档"})
+    g.event({"type": "drive.notice.comment_add_v1", "eventId": "e3", "token": g.reqs["PR-01001"]["doc_token"], "text": "已改（乙 AI）"})
     assert len(g.st.read("queue")) == 1
 
 
@@ -547,9 +563,9 @@ def t_audit_bypass():
     ag.cmds["a-PR-01001"] = [("1", "user-lark-cli im messages 901"), ("2", "user-lark-cli im send 901 你好")]
     g.audit(); n = len(lk.cards); g.audit()
     assert "停下了" in lk.cards[-1]["title"] and n == len(lk.cards) and g.st.read("pause")["reqs"] == ["PR-01001"]
-    for c in ("user-lark-cli docs create 标题 --file a.md", "user-lark-cli --format json im messages 1", "user-lark-cli task comments X", "user-lark-cli base records a"):
+    for c in ("user-lark-cli docs create 标题 --file a.md", "user-lark-cli --format json im messages 1", "user-lark-cli task comments X", "user-lark-cli base records a", "user-lark-cli drive comment-list D", "user-lark-cli drive reply-list D 1"):
         assert not BYPASS_RE.search(c), c
-    for c in ("user-lark-cli --format json im reply 1 x", "user-lark-cli mail send a", "user-lark-cli task comment X 你好"):
+    for c in ("user-lark-cli --format json im reply 1 x", "user-lark-cli mail send a", "user-lark-cli task comment X 你好", "user-lark-cli drive reply-add D 1 好", "user-lark-cli drive +add-reply --url D", "user-lark-cli docs comment-add D x"):
         assert BYPASS_RE.search(c), c
 
 
@@ -579,6 +595,15 @@ def t_text():
     assert T.problems("请 12 月 29 日 15:00 前确认旧仓位规则。") == []
     for bad in ("", "尽快看下", "看 /Users/x/a.png", "行。另外，还有一件事", "\n".join("%d. a" % i for i in range(1, 8))):
         assert T.problems(bad), bad
+    for bad in ("你好，旧仓位按老算法。", "Kaki 你好，旧仓位按老算法。", "Kaki 早～ 旧仓位按老算法。", "【PR-01001 旧仓位】\n好的，我来看一下。", "关于你问的旧仓位：按老算法。", "感谢反馈！已改。", "已改。有问题随时找我。",
+                "已改。希望对你有帮助", "还有其他问题吗？", "糟糕，收益显示 0。", "好像出了点问题", "值得注意的是旧仓位不变。"):
+        assert T.problems(bad), bad
+    for ok in ("生产后台还有别的入口吗？", "还有别的服务要一起发吗？", "好的，按 A 做，PRD 3.2 已改。", "收到，旧仓位按老算法。", "关于我们页面的文案改好了。", "页面提示「如有疑问请联系客服」保留。", "用户随时可以平仓。", "历史资料，没核实。",
+               "下面三处改了：\n1. 甲\n2. 乙\n3. 丙", "需要研发确认接口字段，12 月 29 日 15:00 前。", "你好页的文案不改。"):
+        assert T.problems(ok) == [], (ok, T.problems(ok))
+    adhd = os.path.join(ROOT, "skills/FameexPM/reference/i-have-adhd")
+    assert os.path.exists(adhd + "/LICENSE") and "i-have-adhd" in open(adhd + "/SKILL.md", encoding="utf-8").read()
+    assert T.problems(route.HELP) == []                             # 网关自己的话也照这个
     assert T.ai_signed("好的（Loki AI）") and T.ai_signed("【甲 AI】\n好") and not T.ai_signed("我们聊聊 AI")
     assert pool.req_ids("pr 1234、PR-01234、TR-00012") == ["PR-01234", "TR-00012"]
 

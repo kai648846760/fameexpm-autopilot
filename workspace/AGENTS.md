@@ -32,7 +32,7 @@
 ## 4. 工具
 
 - 飞书只用 `user-lark-cli`，它用的是产品本人的账号，写出去的就是产品写的。先看 `user-lark-cli <模块> --help`，不猜参数。
-- 对人说话只用 `pm.py say` 和 `pm.py send`。
+- 对人说话只用 `pm.py say` 和 `pm.py send`，回文档评论也用 `send`。写法严格按 `skills/FameexPM/reference/speaking.md`（i-have-adhd）。
 - 写入报「不确定」时，先读回来看，不直接重写。
 - 网页只用 `playwright-cli -s=<需求号> …`，用完立刻 `close`，不关别的会话。做法见 `skills/FameexPM/reference/web.md`。
 - App 只用 `agent-device`，设备用 `pm.py device take` 拿，用完 `device release`。做法见 `skills/FameexPM/reference/app.md`。

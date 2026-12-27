@@ -149,6 +149,11 @@ class Lark:
         d = self.read("docs", "read", token, timeout=90)
         return d if isinstance(d, str) else json.dumps(d, ensure_ascii=False)
 
+    def reply_comment(self, doc, cid, text):
+        """回文档评论（通知对方）。→ 回复 ID"""
+        d = self.write("drive", "reply-add", doc, cid, "--notify", "--content", "-", stdin=json.dumps([{"type": "text", "text": text}], ensure_ascii=False))
+        return str(d["replyId"])
+
     # ---- 任务
     def comments(self, guid, limit=30):
         return self.read("task", "comments", guid, "--limit", str(limit)).get("comments") or []

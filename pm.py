@@ -67,7 +67,7 @@ def cmd_say(a):
 
 
 def cmd_send(a):
-    print(ctx()[4].send(a.req, body(a), a.chat, a.user, a.reply_to, a.quote, a.owner_said, a.check))
+    print(ctx()[4].send(a.req, body(a), a.chat, a.user, a.reply_to, a.quote, a.owner_said, a.check, a.comment))
 
 
 def cmd_kb(a):
@@ -258,6 +258,7 @@ def main(argv=None):
     x.add_argument("--chat")
     x.add_argument("--user")
     x.add_argument("--reply-to", help="引用回复哪条消息")
+    x.add_argument("--comment", help="回需求文档里的哪条评论（评论 ID）")
     x.add_argument("--quote", help="PRD 原文（至少 8 个字）：答案在里面写明了，核对得上就直接发")
     x.add_argument("--owner-said", help="产品让发的那句原话")
     x.add_argument("--check", action="store_true", help="只检查不发")

@@ -25,7 +25,7 @@ log = logging.getLogger("fpm")
 EVENTS = "im.message.receive_v1,drive.notice.comment_add_v1,minutes.minute.generated_v1"
 # 绕过 pm.py 直接往外写的命令：agent 不该用，发现了告诉使用者
 BYPASS_RE = re.compile(r"user-lark-cli\b(?:\s+--?\S+(?:\s+\S+)?)*?\s+(?:im\s+(?:send|reply|card|card-json|urgent|forward|merge-forward|edit|delete|\+messages-\w+)|"
-                       r"group\s+(?:post|topic|dissolve|remove-members)|docs\s+comment-(?:add|reply)|mail\s+(?:send|reply|reply-all|forward|send-draft)|"
+                       r"group\s+(?:post|topic|dissolve|remove-members)|(?:docs|drive)\s+\+?(?:comment-(?:add|reply)|add-(?:comment|reply)|reply-(?:add|update))\b|mail\s+(?:send|reply|reply-all|forward|send-draft)|"
                        r"task\s+comment\b|base\s+(?:update|add|delete-record))\b")
 # 需求池状态变到这里，agent 要做什么（对应 SKILL 里的阶段）
 STAGE_DO = {

@@ -52,10 +52,6 @@ if has_paseo; then
   fi
   "$PASEO" ls --json >/dev/null 2>&1 && ok "Paseo 在运行" || bad "Paseo 没在运行：打开它，按提示走完第一次设置"
 fi
-if [ "$BACK" = claude ] && has_claude; then
-  if ! claude auth status >/dev/null 2>&1 && [ "$MODE" = install ] && [ -t 0 ]; then echo "  登录 Claude Code，按提示在浏览器里点同意："; claude auth login; fi
-  claude auth status >/dev/null 2>&1 && ok "Claude Code 已登录" || bad "Claude Code 没登录：运行 claude auth login"
-fi
 [ "$FAILS" = 0 ] || finish
 
 echo "== 2/5 飞书登录"

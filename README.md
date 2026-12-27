@@ -7,14 +7,13 @@
 打开「终端」，粘贴这一行：
 
 ```bash
-git clone <本仓库地址> ~/FameexPM/project/fameexpm-autopilot && ~/FameexPM/project/fameexpm-autopilot/install.sh
+git clone https://github.com/kai648846760/fameexpm-autopilot.git ~/FameexPM/project/fameexpm-autopilot && ~/FameexPM/project/fameexpm-autopilot/install.sh
 ```
 
-它会自己装好要用的工具（user-lark-cli、playwright-cli、Claude Code、Paseo），不要管理员密码。中间只要你做三件事：
+它会自己装好要用的工具（user-lark-cli、playwright-cli、Claude Code、Paseo），不要管理员密码。中间只要你做两件事：
 
-1. 没登录过 Claude Code 的，在浏览器里点同意。
-2. 用手机飞书扫码。扫完它就认出你是谁、名下有哪些需求。
-3. 粘贴知识库链接，或直接回车用默认的。
+1. 用手机飞书扫码。扫完它就认出你是谁、名下有哪些需求。
+2. 粘贴知识库链接，或直接回车用默认的。
 
 最后一行写「可以用了」就好了。中途断了，再跑一次，做过的会跳过。电脑要开着、联网，它才能干活。
 

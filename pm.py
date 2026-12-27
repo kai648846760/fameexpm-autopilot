@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""产品助理的命令行：网关本身，和 agent 用来说话、查规则、回填需求池的命令。用法：python3 -I -B pm.py --help"""
+import argparse
+import logging
+import logging.handlers
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from pm import clock, identity, kb, pool, queue, settings  # noqa: E402
+from pm.lark import AuthError, Lark, LarkError, Uncertain  # noqa: E402
+from pm.store import Store  # noqa: E402
+from pm.talk import Refused, Talk  # noqa: E402
+
+
+def body(a):
+    if a.text_file:
+        with open(a.text_file, encoding="utf-8") as f:
+            return f.read()
+    return " ".join(a.text) if a.text else sys.stdin.read()
+
+
+def ctx():
+    cfg, st = settings.load(), Store()
+    lark = Lark(cfg["tools"]["lark"])
+    me = identity.ensure(lark, st)
+    return cfg, st, lark, me, Talk(cfg, lark, st, me, identity.signature(cfg, me))
+
+
+def cmd_run(a):
+    from pm.gateway import Gateway
+    d = settings.REPO / "logs"
+    d.mkdir(exist_ok=True)
+    h = logging.handlers.RotatingFileHandler(str(d / "gateway.log"), maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[h] + ([logging.StreamHandler()] if a.verbose else []))
+    import fcntl
+    lock = open(os.path.join(Store().root, ".gateway.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("网关已经在跑了")
+    g = Gateway()
+    try:
+        g.run(a.seconds)
+    finally:
+        g.close()
+
+
+def cmd_status(a):
+    cfg, st = settings.load(), Store()
+    h, me, q = st.read("health"), st.read("identity"), st.read("queue")
+    age = time.time() - h.get("alive", 0)
+    print("使用者：%s" % (me.get("name") or "还没认出来（网关没成功跑过）"))
+    print("网关：%s" % ("在跑" if age < 120 else "没在跑（最后一次 %s）" % clock.fmt(cfg, h["alive"]) if h.get("alive") else "没跑过"))
+    print("长连接：%s" % ("连着" if h.get("connected") and age < 120 else "断着"))
+    print("暂停：%s" % ("全部" if st.read("pause").get("all") else "、".join(st.read("pause").get("reqs") or []) or "没有"))
+    print("看板：%s，%d 张任务" % ("好了" if st.read("board").get("ready") else "还没建", len(st.read("board").get("tasks") or {})))
+    print("对话：%d 段　排队的话：%d 条　等他定：%d 件" % (len(st.read("chats")), sum(m["state"] == "queued" for m in q.values()),
+                                             sum(v["state"] == "open" for v in list(st.read("asks").values()) + list(st.read("drafts").values()))))
+    return 0 if age < 120 else 1
+
+
+def cmd_say(a):
+    print(ctx()[4].say(a.req, body(a), a.ask, a.option or [], a.title or ""))
+
+
+def cmd_send(a):
+    print(ctx()[4].send(a.req, body(a), a.chat, a.user, a.reply_to, a.quote, a.owner_said, a.check))
+
+
+def cmd_kb(a):
+    cfg, st, lark, me, talk = ctx()
+    k = kb.KB(cfg, lark, st)
+    if a.action == "search":
+        return print(k.show(k.search(" ".join(a.words))))
+    if a.action == "where":
+        r = k.root()
+        return print("规则页：%s，%d 个业务" % (r["nodeToken"], len(k.pages())) if r else "还没建，第一次写规则时自动建在 %s 下面" % (cfg["knowledge"]["wiki_url"] or "（没配）"))
+    if not (a.req and a.business and a.owner_said):
+        raise Refused(5, "写规则要给 --req、--business，和产品同意的原话 --owner-said")
+    if not talk.owner_said(a.req, a.owner_said):
+        raise Refused(7, "12 小时内没找到他说过这句：先用 say --ask 把要写的规则原文给他确认")
+    row = pool.one(lark, cfg, a.req)
+    if not row or not row["doc"]:
+        raise Refused(5, "%s 在需求池里没有文档，规则要有来源" % a.req)
+    from pm.gateway import today
+    print("写好了：%s" % k.add_rule(a.business, a.req, body(argparse.Namespace(text=a.words, text_file=a.text_file)), row["doc"], a.date or today()))
+
+
+def cmd_pool(a):
+    cfg, st, lark, me, talk = ctx()
+    if a.action == "show":
+        r = pool.one(lark, cfg, a.req)
+        if not r:
+            sys.exit("需求池里没有 %s" % a.req)
+        r["mine"] = "是" if me["id"] in r["owners"] else "不是，只提建议不改"
+        return print("\n".join("%s：%s" % (k, r[k]) for k in ("req", "name", "mine", "status", "priority", "source", "doc", "reviewed", "created", "desc")))
+    if a.action == "list":
+        rows = pool.owned(lark, cfg, me["id"]).values()
+        for r in sorted(rows, key=lambda r: r["created"], reverse=True):
+            if a.all or pool.phase(cfg, r["status"]) == "active" or (a.backlog and pool.phase(cfg, r["status"]) == "backlog"):
+                print("%s\t%s\t%s\t%s\t%s" % (r["req"], r["status"] or "没填", r["priority"], r["created"][:10], r["name"]))
+        return
+    if a.field == pool.STATUS and not (a.owner_said and talk.owner_said(a.req, a.owner_said)):
+        raise Refused(7, "改状态要有产品的原话：--owner-said。没有就先 say --ask")
+    pool.update(lark, cfg, me, a.req, a.field, a.value)
+    print("已写：%s 的「%s」= %s" % (a.req, a.field, a.value))
+
+
+def cmd_wake(a):
+    cfg, st = settings.load(), Store()
+    ts = clock.parse(cfg, a.at)
+    if ts < time.time():
+        raise Refused(5, "这个时间已经过了")
+    with st.edit("wakes") as w:
+        w["%s-%d" % (a.req, ts)] = {"req": a.req, "at": ts, "why": " ".join(a.why)}
+    print("到 %s 叫醒" % clock.fmt(cfg, ts))
+
+
+def cmd_relay(a):
+    """需求池助理把话转给某个需求的 agent。"""
+    st = Store()
+    queue.put(st, a.req, "stage", "需求池助理转来的：%s" % body(a))
+    print("转给 %s 了" % a.req)
+
+
+def cmd_pause(a):
+    with Store().edit("pause") as p:
+        p["all"] = a.cmd == "pause"
+    print("全部暂停了：不再处理、不再发消息" if a.cmd == "pause" else "恢复了")
+
+
+def cmd_config(a):
+    import json
+    bad = settings.unknown(settings.read_local())
+    if a.show:
+        print(json.dumps(settings.load(), ensure_ascii=False, indent=1))
+    print("\n".join("要改：" + x for x in bad) or "local.json 没有问题")
+    return 1 if bad else 0
+
+
+def cmd_whoami(a):
+    cfg = settings.load()
+    lark = Lark(cfg["tools"]["lark"])
+    me = identity.detect(lark)
+    rows = pool.owned(lark, cfg, me["id"])
+    n = {p: sum(pool.phase(cfg, r["status"]) == p for r in rows.values()) for p in ("active", "backlog", "done")}
+    print("%s（%s），部门 %s\n名下需求：在推进 %d，待调研和挂起 %d，已做完 %d\n%s" % (
+        me["name"], me["id"], "、".join(me["departments"]) or "没查到", n["active"], n["backlog"], n["done"],
+        "认得出是产品" if identity.is_product(me, rows) else "没认出是产品：需求池里没有负责人是你的需求"))
+
+
+def cmd_reset(a):
+    root = Store().root
+    if not Store().read("identity"):
+        sys.exit("本来就没有记着谁")
+    to = "%s.%s" % (root, time.strftime("%Y%m%d-%H%M%S"))
+    os.rename(root, to)
+    print("原来的状态收到 %s 了，下次启动重新认人" % to)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="pm.py", description=__doc__)
+    s = p.add_subparsers(dest="cmd", required=True)
+
+    def add(name, f, help_, req=False, text=False):
+        x = s.add_parser(name, help=help_)
+        x.set_defaults(f=f)
+        if req:
+            x.add_argument("--req", required=req == 1, default=os.environ.get("FPM_REQ"), help="需求号；需求池助理写 POOL")
+        if text:
+            x.add_argument("--text-file", help="正文放文件里（多行的都用这个）")
+            x.add_argument("text", nargs="*")
+        return x
+
+    x = add("run", cmd_run, "跑网关（常驻任务用）")
+    x.add_argument("--seconds", type=int, default=0)
+    x.add_argument("--verbose", action="store_true")
+    add("status", cmd_status, "网关、长连接、看板的情况")
+    add("whoami", cmd_whoami, "认出来的使用者和名下需求")
+    x = add("say", cmd_say, "说给产品本人", 2, True)
+    x.add_argument("--ask", action="store_true", help="要他拍板")
+    x.add_argument("--option", action="append", help="选项，推荐的放第一个")
+    x.add_argument("--title")
+    x = add("send", cmd_send, "以产品的名义发给同事", 2, True)
+    x.add_argument("--chat")
+    x.add_argument("--user")
+    x.add_argument("--reply-to", help="引用回复哪条消息")
+    x.add_argument("--quote", help="PRD 原文（至少 8 个字）：答案在里面写明了，核对得上就直接发")
+    x.add_argument("--owner-said", help="产品让发的那句原话")
+    x.add_argument("--check", action="store_true", help="只检查不发")
+    x = add("kb", cmd_kb, "查业务规则；写现行规则")
+    x.add_argument("action", choices=["search", "where", "add-rule"])
+    x.add_argument("words", nargs="*")
+    x.add_argument("--req", default=os.environ.get("FPM_REQ"))
+    x.add_argument("--business", help="写到哪个业务的页面，例如 合约")
+    x.add_argument("--date", help="生效日期")
+    x.add_argument("--owner-said")
+    x.add_argument("--text-file")
+    x = add("pool", cmd_pool, "需求池：看、列、回填自己的行", 2)
+    x.add_argument("action", choices=["show", "list", "set"])
+    x.add_argument("--field")
+    x.add_argument("--value")
+    x.add_argument("--owner-said")
+    x.add_argument("--all", action="store_true")
+    x.add_argument("--backlog", action="store_true")
+    x = add("wake", cmd_wake, "约个时间叫醒自己", 2)
+    x.add_argument("--at", required=True, help="2026-12-29 10:00 / 2026-12-29 / 10:00（迪拜）")
+    x.add_argument("why", nargs="+")
+    add("relay", cmd_relay, "把话转给另一个需求的 agent", 1, True)
+    add("pause", cmd_pause, "全部停下（飞书不通时也能用）")
+    add("resume", cmd_pause, "恢复")
+    x = add("config", cmd_config, "检查 local.json")
+    x.add_argument("--show", action="store_true")
+    add("reset-identity", cmd_reset, "换人用：收起旧状态，重新认人")
+    a = p.parse_args(argv)
+    if getattr(a, "req", "x") is None and a.cmd not in ("kb",) and not (a.cmd == "pool" and a.action == "list"):
+        p.error("要给 --req")
+    try:
+        return a.f(a) or 0
+    except Refused as e:
+        print(e)
+        return e.code
+    except AuthError as e:
+        print("飞书登录失效：%s\n在终端运行 user-lark-cli auth login 扫码" % e)
+        return 4
+    except Uncertain as e:
+        print("说不准写进去没有：%s\n先去看一眼，确认没有再重来" % e)
+        return 8
+    except LarkError as e:
+        print("没做成：%s" % e)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

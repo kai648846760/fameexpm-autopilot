@@ -1,0 +1,8 @@
+{
+  "_说明": "一般不用建 local.json：你是谁由飞书登录认出来。要改默认值时复制成 local.json，只留要改的键。全部可调项看 pm/settings.py，改完运行 python3 pm.py config 检查。",
+  "knowledge": {
+    "wiki_url": "https://…/wiki/…   「业务规则现状」建在哪个知识库页面下面",
+    "use_gbrain": false
+  },
+  "agent": {"provider": "claude", "model": "", "max_running": 3}
+}

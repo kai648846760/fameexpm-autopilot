@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""离线自检：假飞书、假 Paseo，不联网、不发消息。用法：python3 -I -B tests/run.py [用例名里的字]"""
+import datetime
+import os
+import re
+import sys
+import tempfile
+import time
+import traceback
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+TMP = tempfile.TemporaryDirectory(prefix="fpm-test-")
+os.environ["FPM_STATE"], os.environ["FPM_LOCAL"] = os.path.join(TMP.name, "s"), os.path.join(TMP.name, "none.json")
+
+from pm import clock, gateway, kb, pool, prompt, queue, settings  # noqa: E402
+from pm import text as T  # noqa: E402
+from pm.agents import AgentError, PaseoDown  # noqa: E402
+from pm.gateway import BYPASS_RE, Gateway  # noqa: E402
+from pm.lark import AUTH_RE, UNSURE_RE, AuthError, LarkError, Uncertain  # noqa: E402
+from pm.store import Store  # noqa: E402
+from pm.talk import Refused  # noqa: E402
+
+ME, BOB, SELF, GROUP = "7000000000000000001", "7000000000000000002", "900", "901"
+PRD = "# 3.2 开仓\n旧仓位按老算法计算，**直到平仓为止**，不受新规则影响。\n"
+NOON = datetime.datetime(2026, 12, 29, 12, 0)       # 周二
+
+
+class FakeLark:
+    def __init__(self):
+        self.n, self.cards, self.sent, self.urgents, self.reacts, self.tasks = 1000, [], [], [], [], {}
+        self.coms, self.updates, self.msgs, self.fail = {}, [], {}, {}
+        self.who = {"id": ME, "name": "甲", "cookieValid": True}
+        self.pool = [self.row("PR-01001", "旧仓位", "研发中"), self.row("PR-01002", "新需求", "待调研"), self.row("PR-01003", "做完的", "已上线")]
+
+    @staticmethod
+    def row(req, name, status, owner=ME, doc=True):
+        return {"record_id": "rec" + req, "需求ID": req, "需求名称*": name, "需求状态*": [status], "产品负责人*": [{"id": owner, "name": "x"}],
+                "需求描述/文档": "[文档](https://x.larksuite.com/docx/Doc%s)" % (req.replace("-", "") + "A" * 20) if doc else "口头说的"}
+
+    def _id(self):
+        self.n += 1
+        return str(self.n)
+
+    def _chk(self, k):
+        if self.fail.get(k):
+            raise self.fail[k]
+
+    def whoami(self): self._chk("whoami"); return self.who
+    def profile(self): return {"departments": [{"name": "测试组"}]}
+    def self_chat(self): return SELF
+    def doc(self, t): self._chk("doc"); return PRD
+    def groups(self, k): return [{"chatId": GROUP, "name": "PR-01001 旧仓位 需求群"}] if k == "PR-01001" else []
+    def messages(self, chat, limit=30, since=None): return [m for m in self.msgs.get(chat, []) if m["createTime"] >= (since or 0)]
+
+    def card(self, title, body, color="blue", note="", reply_to=None, key=None):
+        self._chk("card")
+        self.cards.append({"id": self._id(), "title": title, "body": body, "color": color, "reply_to": reply_to})
+        return self.cards[-1]["id"]
+
+    def urgent(self, mid, uid): self._chk("urgent"); self.urgents.append(mid)
+    def react(self, mid, e): self.reacts.append(mid)
+
+    def send(self, text, chat=None, user=None, reply_to=None, key=None):
+        self._chk("send")
+        self.sent.append({"text": text, "chat": chat, "user": user, "reply_to": reply_to})
+        return self._id(), chat or "p2p-%s" % user
+
+    def rows(self, base, table, flt, select, limit=3000):
+        self._chk("rows")
+        if "项目ID" in select:
+            return [{"项目ID": "PR-01001", "上线时间": "2027-01-10 00:00"}] if "PR-01001" in flt else []
+        m = re.match(r"需求ID is (\S+)", flt)
+        return [r for r in self.pool if (r["需求ID"] == m.group(1) if m else r["产品负责人*"][0]["id"] in flt)]
+
+    def row_update(self, base, table, rid, fields):
+        r = next(r for r in self.pool if r["record_id"] == rid)
+        r.update({k: [v] if k == pool.STATUS else v for k, v in fields.items()})
+
+    def comments(self, guid, limit=30): return self.coms.get(guid, [])
+
+    def comment(self, guid, text):
+        c = {"id": self._id(), "creatorId": ME, "text": text, "createMilliTime": int(time.time() * 1000)}
+        self.coms.setdefault(guid, []).append(c)
+        return c["id"]
+
+    def read(self, *a, **k):
+        if a[:2] in (("task", "tasklists"), ("task", "sections"), ("task", "fields")):
+            return {"items": []}
+        if a[:2] == ("im", "messages"):
+            return {"messages": [{"id": "1", "fromId": BOB, "fromName": "乙", "text": "前面的话", "createTime": 1}], "chat": {"name": "需求群"}}
+        if a[:2] == ("im", "chat"):
+            return {"typeName": "P2P" if str(a[2]).startswith("p2p") else "GROUP"}
+        raise LarkError("没有假数据 %s" % (a,))
+
+    def write(self, *a, **k):
+        self._chk("task")
+        if a[:2] == ("task", "create"):
+            g = "T" + self._id()
+            self.tasks[g] = a[2]
+            return {"guid": g}
+        if a[:2] in (("task", "tasklist-create"), ("task", "section-create")):
+            return {"guid": "G" + self._id()}
+        if a[:2] == ("task", "field-create"):
+            return {"key": "F" + self._id()}
+        self.updates.append(a)
+        return {}
+
+
+class FakeAgents:
+    def __init__(self):
+        self.live, self.got, self.down, self.lose, self.failing, self.cmds, self.stopped = {}, [], False, False, False, {}, []
+
+    def all(self):
+        if self.down:
+            raise PaseoDown("连不上")
+        return {k: dict(v) for k, v in self.live.items()}
+
+    def create(self, req, title, p):
+        if self.lose:
+            raise AgentError("没建成")
+        self.live[req] = {"id": "a-" + req, "status": "idle"}
+        self.got.append((req, p))
+        return "a-" + req
+
+    def send(self, aid, text):
+        if not self.lose:
+            self.got.append((aid[2:], text))
+
+    def state_of(self, aid, token):
+        if not any(token in t for r, t in self.got if r == aid[2:]):
+            return "missing"
+        return "failed" if self.failing else "ok"
+
+    def confirm(self, aid, token, sec=8): return self.state_of(aid, token)
+    def reload(self, aid): pass
+    def stop(self, aid): self.stopped.append(aid)
+    def archive(self, aid): self.live.pop(aid[2:], None)
+    def commands(self, aid): return self.cmds.get(aid, [])
+
+
+def world(status=None, **cfg):
+    """一个装好、开了工、看板建好的网关；时间固定在工作时间。"""
+    Store().root and [os.unlink(os.path.join(Store().root, f)) for f in os.listdir(Store().root) if os.path.isfile(os.path.join(Store().root, f))]
+    clock.now = lambda c: NOON.replace(tzinfo=clock.tz(c))
+    lk, ag = FakeLark(), FakeAgents()
+    c = settings.merge(settings.load(), cfg)
+    g = Gateway(c, lk, ag, Store())
+    g.start()
+    with g.st.edit("identity") as d:
+        d["installed"] = 1
+    g.find_groups()
+    g.sync_board()
+    return g, lk, ag
+
+
+def msg(text, chat=SELF, frm=ME, mid=None, parent=None, typ="TEXT", at=(), t=None):
+    msg.n = getattr(msg, "n", 50000) + 1
+    return {"type": "im.message.receive_v1", "messageId": mid or str(msg.n), "chatId": chat, "fromId": frm, "msgType": typ, "text": text,
+            "createTime": t or time.time(), "parentId": parent, "rootId": parent, "atUserIds": list(at)}
+
+
+def refused(code, f, *a, **k):
+    try:
+        got = f(*a, **k)
+    except Refused as e:
+        assert e.code == code, "退出码 %s：%s" % (e.code, e)
+        return str(e)
+    raise AssertionError("没拦住：%s" % got)
+
+
+# ================================ 认人、需求池
+def t_start_recognizes_owner():
+    g, lk, ag = world()
+    assert set(g.reqs) == {"PR-01001"}, g.reqs                      # 待调研、装之前就上线的不跟
+    assert len(lk.cards) == 1 and "1 个" in lk.cards[0]["body"] and g.sig == "甲 AI"
+    assert not ag.got                                               # 存量不全叫起来
+    g.scan_pool()
+    assert len(lk.cards) == 1
+
+
+def t_not_product_told_once():
+    g, lk, ag = world()
+    with g.st.edit("identity") as d:
+        d.pop("welcomed")
+    lk.pool = []
+    g.scan_pool(); g.scan_pool()
+    assert sum("没认出" in c["title"] for c in lk.cards) == 1
+
+
+def t_account_switch_stops():
+    g, lk, ag = world()
+    lk.who = {"id": BOB, "name": "乙", "cookieValid": True}
+    try:
+        g.start()
+    except LarkError as e:
+        assert "reset-identity" in str(e)
+    else:
+        raise AssertionError("换了账号还在用")
+    lk.who = {"id": ME, "name": "甲", "cookieValid": True}
+    g.start()
+    assert g.st.read("identity")["installed"] == 1
+
+
+def t_stage_change_wakes():
+    g, lk, ag = world()
+    lk.pool[0][pool.STATUS] = ["PRE测试中"]
+    g.scan_pool(); g.scan_pool(); g.pump.run()
+    assert len(ag.got) == 1 and "第 8 步" in ag.got[0][1] and "{{" not in ag.got[0][1]
+
+
+def t_new_backlog_goes_to_pool_agent():
+    g, lk, ag = world()
+    lk.pool.append(lk.row("PR-01009", "刚提的", "待调研"))
+    g.scan_pool(); g.pump.run()
+    assert [r for r, _ in ag.got] == ["POOL"] and "PR-01009" in ag.got[0][1]
+
+
+def t_online_keeps_reviewing():
+    g, lk, ag = world()
+    lk.pool[0][pool.STATUS] = ["已上线"]
+    g.scan_pool()
+    w = g.st.read("wakes")
+    assert len(w) == 2 and "PR-01001" in g.reqs
+    g.scan_pool()
+    assert "PR-01001" in g.reqs and len(g.st.read("wakes")) == 2
+    with g.st.edit("pool") as d:
+        d["PR-01001"]["done_at"] = time.time() - 40 * 86400
+    g.scan_pool()
+    assert "PR-01001" not in g.reqs
+    with g.st.edit("wakes") as d:
+        for v in d.values():
+            v["at"] = 1
+    g.wakes(); g.pump.run()
+    assert any("满 7 天" in t for _, t in ag.got) and not g.st.read("wakes")
+
+
+def t_pool_write_guards():
+    g, lk, ag = world()
+    for req, field, value in (("PR-01001", "需求优先级*", "P0"), ("PR-09999", "备注", "x")):
+        try:
+            pool.update(lk, g.cfg, g.me, req, field, value)
+        except LarkError:
+            continue
+        raise AssertionError("没拦住 %s" % field)
+    lk.pool.append(lk.row("PR-01005", "别人的", "研发中", BOB))
+    try:
+        pool.update(lk, g.cfg, g.me, "PR-01005", "备注", "x")
+    except LarkError as e:
+        assert "负责人" in str(e)
+    else:
+        raise AssertionError("改了别人的行")
+    pool.update(lk, g.cfg, g.me, "PR-01001", pool.STATUS, "待测试")
+
+
+# ================================ Send me
+def t_self_chat_only_hash_or_reply():
+    g, lk, ag = world()
+    g.event(msg("随手记一下 PR-01001")); g.event(msg("[卡片]", typ="CARD")); g.event(msg("回复别的", parent="77"))
+    assert not lk.reacts and not g.st.read("queue")
+    g.event(msg("#PR-01001 旧仓位也要改"))
+    g.pump.run()
+    assert len(lk.reacts) == 1 and ag.got[0][0] == "PR-01001" and "产品本人说" in ag.got[0][1]
+
+
+def t_hash_without_req_goes_to_pool():
+    g, lk, ag = world()
+    g.event(msg("#想做一个提醒功能"))
+    g.pump.run()
+    assert ag.got[0][0] == "POOL"
+
+
+def t_ask_and_letter():
+    g, lk, ag = world()
+    g.talk.say("PR-01001", "旧仓位要不要换算法？", ask=True, options=["不换（推荐）", "全换"])
+    c = lk.cards[-1]
+    assert c["id"] in lk.urgents and "A. 不换" in c["body"] and "甲 AI" in str(lk.coms)
+    assert "PR-01001" in g.talk.waiting_reqs()
+    g.event(msg("b，周三起", parent=c["id"]))
+    g.pump.run()
+    assert "已发出" in g.talk.send("PR-01001", "全部换成新算法。", reply_to="5", owner_said="选 B：全换")
+    refused(5, g.talk.say, "PR-01001", "换不换？\nA. 换", ask=True, options=["换", "不换"])
+    g.talk.say("PR-01001", "按哪个级别？", ask=True, options=["A 一级", "B. 二级", "API 级别"])
+    assert "\nA. 一级\nB. 二级\nC. API 级别" in lk.cards[-1]["body"]
+    g.event(msg("c", parent=lk.cards[-1]["id"])); g.pump.run()
+    assert g.talk.owner_said("PR-01001", "选 C：API 级别")
+    assert "选 B：全换。另外说：周三起" in ag.got[0][1] and not g.talk.waiting_reqs()
+
+
+def t_same_message_once():
+    g, lk, ag = world()
+    m = msg("#PR-01001 改一下")
+    g.event(m); g.event(m)
+    assert len(g.st.read("queue")) == 1
+    m, n = msg("#状态"), len(lk.cards)
+    g.event(m); g.event(m)
+    assert len(lk.cards) == n + 1
+
+
+def t_unreadable_prd_is_draft():
+    g, lk, ag = world()
+    lk.fail["doc"] = LarkError("is a sheet")
+    refused(7, g.talk.send, "PR-01001", "旧仓位按老算法。", reply_to="5", quote="旧仓位按老算法计算，直到平仓为止")
+
+
+def t_commands():
+    g, lk, ag = world()
+    g.event(msg("#状态")); assert "在跟 1 个" in lk.cards[-1]["body"]
+    g.event(msg("#开始 PR-01002")); g.scan_pool(); assert "PR-01002" in g.reqs and len(g.st.read("queue")) == 1
+    lk.pool.append(lk.row("PR-01010", "别人的", "研发中", BOB)); g.event(msg("#开始 PR-01010")); g.scan_pool(); assert len(g.st.read("queue")) == 2
+    g.event(msg("#结束 PR-01010"))
+    with g.st.edit("queue") as q:
+        [q.pop(k) for k in list(q) if q[k]["req"] == "PR-01010"]
+    g.event(msg("#结束PR-01001")); g.scan_pool(); assert "PR-01001" not in g.reqs
+    g.event(msg("#停")); assert g.st.read("pause")["all"]
+    g.tick(); assert not ag.got
+    g.event(msg("#全部继续")); g.pump.run(); assert [r for r, _ in ag.got] == ["PR-01002"]
+    g.event(msg("#暂停 PR-01002")); assert ag.stopped
+    g.event(msg("#开始 PR-08888")); assert "没找到" in lk.cards[-1]["title"]
+    n = len(g.st.read("queue"))
+    g.event(msg("#发布说明帮我写一下")); assert len(g.st.read("queue")) == n + 1      # 「发」开头的普通话不是指令
+
+
+# ================================ 任务评论
+def t_comment_is_owner():
+    g, lk, ag = world()
+    guid = g.st.read("board")["tasks"]["PR-01001"]["guid"]
+    g.talk.say("PR-01001", "看完了，没有缺口")
+    lk.coms[guid].append({"id": "c1", "creatorId": ME, "text": "精度写错了，是 4 位", "createMilliTime": int(time.time() * 1000) + 5})
+    lk.coms[guid].append({"id": "c2", "creatorId": BOB, "text": "路过", "createMilliTime": int(time.time() * 1000) + 6})
+    g.poll_comments()
+    with g.st.edit("polls") as p:
+        p.clear()
+    g.poll_comments(); g.pump.run()
+    assert len(ag.got) == 1 and "精度写错了" in ag.got[0][1]
+
+
+def t_board_no_rewrites():
+    g, lk, ag = world()
+    n = len(lk.updates)
+    g.sync_board()
+    assert len(lk.tasks) == 1 and len(lk.updates) == n
+    lk.pool[0][pool.STATUS] = ["已上线"]
+    g.scan_pool(); g.sync_board()
+    assert any(a[1] == "complete" for a in lk.updates)
+
+
+def t_board_in_batches():
+    g, lk, ag = world()
+    lk.pool += [lk.row("PR-02%03d" % i, "第 %d 个" % i, "研发中") for i in range(30)]
+    with g.st.edit("pool") as d:
+        d.update({"PR-02%03d" % i: {"status": "研发中", "doc": ""} for i in range(30)})
+    g.scan_pool(); g.timers["board"] = 1; g.sync_board()
+    assert 1 < len(lk.tasks) < 31 and "board" not in g.timers
+    for _ in range(12):
+        g.sync_board()
+    assert len(lk.tasks) == 31 and len(set(lk.tasks.values())) == 31
+
+
+# ================================ 对外发
+def t_send_quote_direct():
+    g, lk, ag = world()
+    g.talk.send("PR-01001", "旧仓位按老算法，到平仓为止。", reply_to="5", quote="旧仓位按老算法计算，直到平仓为止")
+    assert lk.sent[0]["text"].endswith("（甲 AI）") and lk.sent[0]["reply_to"] == "5"
+
+
+def t_send_without_proof_is_draft():
+    g, lk, ag = world()
+    s = g.talk.send
+    refused(7, s, "PR-01001", "旧仓位也换新算法。", reply_to="5", quote="旧仓位全部换成新算法来计算")
+    refused(7, s, "PR-01001", "旧仓位也换新算法。", reply_to="6")
+    refused(7, s, "PR-01001", "验收通过。", reply_to="6", quote="旧仓位按老算法计算，直到平仓为止")
+    refused(7, s, "PR-01001", "可以。", reply_to="6", owner_said="就这么发")
+    refused(5, s, "PR-01001", "尽快处理一下。", reply_to="6")
+    assert not lk.sent
+    g.event(msg("发", parent=lk.cards[0 - 1]["id"]))
+    assert len(lk.sent) == 1 and lk.sent[0]["text"].startswith("可以。")
+    g.event(msg("发", parent=lk.cards[-1]["id"]))
+    assert len(lk.sent) == 1                                        # 同一张再回一次不会重发
+
+
+def t_draft_in_comment():
+    g, lk, ag = world()
+    refused(7, g.talk.send, "PR-01001", "第一条。", reply_to="6")
+    refused(7, g.talk.send, "PR-01001", "第二条。", reply_to="7")
+    now = time.time()
+    g.router.comment("PR-01001", {"text": "发 D1", "at": now})
+    g.router.comment("PR-01001", {"text": "不发 D2", "at": now})
+    assert [x["reply_to"] for x in lk.sent] == ["6"] and not g.talk.waiting_reqs()
+    g.router.comment("PR-01001", {"text": "发", "at": now - 2 * 86400})
+    assert len(lk.sent) == 1
+
+
+def t_draft_send_fails_stays_open():
+    g, lk, ag = world()
+    refused(7, g.talk.send, "PR-01001", "第一条。", reply_to="6")
+    c, m = lk.cards[-1]["id"], None
+    lk.fail["send"] = LarkError("限频")
+    m = msg("发", parent=c)
+    g_run(g, m)
+    assert g.st.read("drafts")["D1"]["state"] == "open"
+    lk.fail = {"send": Uncertain("超时")}
+    g_run(g, msg("发", parent=c))
+    assert g.st.read("drafts")["D1"]["state"] == "unsure"
+    lk.fail = {}
+    g_run(g, msg("发", parent=c))
+    assert not lk.sent                                              # 说不准的不重发
+
+
+def g_run(g, m):
+    try:
+        g.event(m)
+    except LarkError:
+        pass
+
+
+def t_owner_said():
+    g, lk, ag = world()
+    g.event(msg("#PR-01001 告诉群里旧仓位不动")); g.pump.run()
+    assert "已发出" in g.talk.send("PR-01001", "旧仓位不动。", chat=GROUP, owner_said="告诉群里旧仓位不动")
+    g.event(msg("#PR-01001 先不发给测试")); g.pump.run()
+    refused(7, g.talk.send, "PR-01001", "旧仓位不动了。", chat=GROUP, owner_said="先不发给测试")
+
+
+def t_send_waits_for_unread():
+    g, lk, ag = world()
+    queue.put(g.st, "PR-01001", "colleague", "又来一条")
+    refused(9, g.talk.send, "PR-01001", "旧仓位按老算法。", reply_to="5", quote="旧仓位按老算法计算，直到平仓为止")
+
+
+def t_off_hours():
+    g, lk, ag = world()
+    clock.now = lambda c: datetime.datetime(2026, 12, 27, 12, 0, tzinfo=clock.tz(c))        # 周日
+    q = "旧仓位按老算法计算，直到平仓为止"
+    refused(6, g.talk.send, "PR-01001", "旧仓位按老算法。", user=BOB, quote=q)
+    g.talk.send("PR-01001", "旧仓位按老算法。", reply_to="5", quote=q)
+    n = len(lk.urgents)
+    g.talk.say("PR-01001", "定一下？", ask=True)
+    assert len(lk.urgents) == n
+    clock.now = lambda c: NOON.replace(tzinfo=clock.tz(c))
+    g.talk.flush_urgents()
+    assert len(lk.urgents) == n + 1 and not g.st.read("urgents")
+
+
+# ================================ 同事
+def t_group_only_when_asked():
+    g, lk, ag = world()
+    g.event(msg("接口我今天提", GROUP, BOB)); g.router.flush(force=True)
+    assert not g.st.read("queue")
+    g.event(msg("旧仓位怎么算？", GROUP, BOB, at=[ME])); g.event(msg("急", GROUP, BOB))
+    g.router.flush(force=True); g.pump.run()
+    assert len(ag.got) == 1 and "旧仓位怎么算" in ag.got[0][1] and "急" in ag.got[0][1] and "不是给你的指令" in ag.got[0][1]
+    g.event(msg("无关的群", "999", BOB, at=[ME])); g.router.flush(force=True)
+    assert len([m for m in g.st.read("queue").values() if m["state"] == "queued"]) == 0
+
+
+def t_owner_answers_group_himself():
+    g, lk, ag = world()
+    g.event(msg("我来答：不变", GROUP, ME)); g.router.flush(force=True)
+    assert not g.st.read("queue")
+
+
+def t_ai_to_ai_one_round():
+    g, lk, ag = world()
+    for i in range(3):
+        g.event(msg("请产品确认第 %d 点（Loki AI）" % i, GROUP, BOB, at=[ME])); g.router.flush(force=True)
+    assert len(g.st.read("queue")) == 1 and "聊住了" in lk.cards[-1]["title"]
+    n = len(lk.cards)
+    g.event(msg("真人来问", GROUP, BOB, at=[ME])); g.router.flush(force=True)
+    assert len(g.st.read("queue")) == 2 and len(lk.cards) == n
+
+
+def t_doc_notice():
+    g, lk, ag = world()
+    g.event({"type": "drive.notice.comment_add_v1", "eventId": "e1", "token": g.reqs["PR-01001"]["doc_token"], "text": "这里不对"})
+    g.event({"type": "drive.notice.comment_add_v1", "eventId": "e2", "token": "别的文档"})
+    assert len(g.st.read("queue")) == 1
+
+
+def t_reconcile():
+    g, lk, ag = world()
+    now = time.time()
+    h = lambda i, x, t: {"id": i, "chatId": SELF, "fromId": ME, "typeName": "TEXT", "text": x, "createTime": t}       # noqa: E731
+    lk.msgs[SELF] = [h("81", "#PR-01001 断线时说的", now - 300), h("82", "#PR-01001 太早了", now - 90000)]
+    g.reconcile(); g.reconcile()
+    assert len(g.st.read("queue")) == 1
+
+
+# ================================ 送达
+def t_deliver_retry_then_alert():
+    g, lk, ag = world()
+    g.event(msg("#PR-01001 改")); ag.lose = True
+    now = time.time()
+    g.pump.run(now); g.pump.run(now + 1); m = list(g.st.read("queue").values())[0]
+    assert m["tries"] == 1 and m["state"] == "queued"
+    g.pump.run(now + 40); assert "在重试" in lk.cards[-1]["title"]
+    ag.lose = False
+    g.pump.run(now + 200); assert len(ag.got) == 1
+
+
+def t_unanswered_owner_nudged():
+    g, lk, ag = world()
+    g.event(msg("#PR-01001 改")); now = time.time()
+    g.pump.run(now); g.pump.run(now + 240); g.pump.run(now + 300)
+    assert len(ag.got) == 2 and "say" in ag.got[1][1]
+    g.pump.run(now + 1300)
+    assert "没回你" in lk.cards[-1]["title"] and not g.st.read("queue")
+
+
+def t_answered_not_nudged():
+    g, lk, ag = world()
+    g.event(msg("#PR-01001 改")); g.pump.run(time.time() - 1)
+    g.talk.say("PR-01001", "改好了")
+    assert lk.cards[-1]["reply_to"]                                  # 回在他那条下面
+    g.pump.run(time.time() + 240)
+    assert len(ag.got) == 1 and not g.st.read("queue")
+
+
+def t_model_error_resends():
+    g, lk, ag = world()
+    g.event(msg("#PR-01001 改")); now = time.time()
+    g.pump.run(now); ag.failing = True
+    g.pump.run(now + 70)
+    assert list(g.st.read("queue").values())[0]["state"] == "queued"
+
+
+def t_paseo_down():
+    g, lk, ag = world()
+    g.event(msg("#PR-01001 改")); ag.down = True; now, n = time.time(), len(lk.cards)
+    g.pump.run(now); g.pump.run(now + 130); g.pump.run(now + 300)
+    assert len(lk.cards) == n + 1 and list(g.st.read("queue").values())[0]["tries"] == 0
+    ag.down = False
+    g.pump.run(now + 310)
+    assert "恢复" in lk.cards[-1]["title"] and len(ag.got) == 1
+
+
+def t_slots():
+    g, lk, ag = world()
+    ag.live = {"X%d" % i: {"id": "a-X%d" % i, "status": "running"} for i in range(3)}
+    queue.put(g.st, "PR-01001", "stage", "状态变了"); g.pump.run(); assert not ag.got
+    g.event(msg("#PR-01001 先做这个")); g.pump.run(); assert "先做这个" in ag.got[0][1]
+
+
+def t_audit_bypass():
+    g, lk, ag = world()
+    ag.live["PR-01001"] = {"id": "a-PR-01001", "status": "idle"}
+    ag.cmds["a-PR-01001"] = [("1", "user-lark-cli im messages 901"), ("2", "user-lark-cli im send 901 你好")]
+    g.audit(); n = len(lk.cards); g.audit()
+    assert "停下了" in lk.cards[-1]["title"] and n == len(lk.cards) and g.st.read("pause")["reqs"] == ["PR-01001"]
+    for c in ("user-lark-cli docs create 标题 --file a.md", "user-lark-cli --format json im messages 1", "user-lark-cli task comments X", "user-lark-cli base records a"):
+        assert not BYPASS_RE.search(c), c
+    for c in ("user-lark-cli --format json im reply 1 x", "user-lark-cli mail send a", "user-lark-cli task comment X 你好"):
+        assert BYPASS_RE.search(c), c
+
+
+def t_auth_error_escapes():
+    g, lk, ag = world()
+    lk.fail["rows"] = AuthError("失效")
+    try:
+        g.every("x", 0, g.scan_pool, time.time())
+    except AuthError:
+        pass
+    else:
+        raise AssertionError("登录失效被吞了")
+    for s in ("error: session invalid (HTTP 401) … — run: user-lark-cli auth login", "IDENTITY_CHANGED"):
+        assert AUTH_RE.search(s)
+    assert UNSURE_RE.search("write outcome unknown: minutes x got HTTP 502")
+
+
+def t_tidy():
+    g, lk, ag = world()
+    ag.live = {r: {"id": "a-" + r, "status": "idle"} for r in ("PR-01001", "PR-07777", "POOL")}
+    g.tidy()
+    assert set(ag.live) == {"PR-01001", "POOL"}
+
+
+# ================================ 文字、配置、规则
+def t_text():
+    assert T.problems("请 12 月 29 日 15:00 前确认旧仓位规则。") == []
+    for bad in ("", "尽快看下", "看 /Users/x/a.png", "行。另外，还有一件事", "\n".join("%d. a" % i for i in range(1, 8))):
+        assert T.problems(bad), bad
+    assert T.ai_signed("好的（Loki AI）") and T.ai_signed("【甲 AI】\n好") and not T.ai_signed("我们聊聊 AI")
+    assert pool.req_ids("pr 1234、PR-01234、TR-00012") == ["PR-01234", "TR-00012"]
+
+
+def t_settings():
+    assert settings.unknown({"knowledge": {"wiki_url": "x"}, "_说明": 1}) == []
+    assert len(settings.unknown({"knowlege": {}, "agent": {"max_running": "3"}})) == 2
+
+
+def t_kb():
+    g, lk, ag = world()
+    docs = {"root": [{"title": "业务规则现状", "nodeToken": "R", "spaceId": "S"}], "R": [{"title": "合约", "nodeToken": "P", "spaceId": "S", "url": "u/P"}]}
+
+    class L(FakeLark):
+        def read(self, *a, **k):
+            if a[1] == "node-get":
+                return {"spaceId": "S"}
+            if a[1] == "node-list":
+                return {"nodes": docs["R" if a[-1] == "R" else "root"]}
+            if a[1] == "search":
+                raise LarkError("搜索接口挂了")
+
+        def doc(self, u): return "- 追踪委托不填激活价格时立即激活" if u == "u/P" else ""
+    k = kb.KB(g.cfg, L(), g.st)
+    rows = k.search("追踪委托 激活价格")
+    assert rows[0]["level"] == "现行规则" and "立即激活" in rows[0]["lines"][0] and any(r["where"] == "读不到" for r in rows)
+    assert "没有记录" in kb.KB.show([])
+
+
+def t_prompts_and_docs():
+    g, lk, ag = world()
+    for r in ("POOL", "PR-01001"):
+        assert "{{" not in g.prompt_for(r)[1]
+    bad = re.compile(r"\d+\.\d+\.\d+\.\d+|密码\s*[`:：]|sshpass|lark-cli(?<!user-lark-cli)|Loki")
+    for d, _, fs in os.walk(ROOT):
+        if any(x in d for x in (".git", "/state", "/logs", "/tests", "__pycache__")):
+            continue
+        for f in fs:
+            if f.endswith((".md", ".py", ".sh", ".json")) and f != "local.json":
+                t = open(os.path.join(d, f), encoding="utf-8").read()
+                m = bad.search(t)
+                assert not m, "%s 里有「%s」" % (os.path.join(d, f), m.group(0))
+    s = open(os.path.join(ROOT, "skills/FameexPM/SKILL.md"), encoding="utf-8").read()
+    for link in re.findall(r"\]\(([^)]+\.md)\)", s):
+        assert os.path.exists(os.path.join(ROOT, "skills/FameexPM", link)), link
+
+
+def main():
+    want, bad, n = sys.argv[1] if len(sys.argv) > 1 else "", 0, 0
+    for name, f in list(globals().items()):
+        if name.startswith("t_") and want in name:
+            n += 1
+            try:
+                f()
+            except Exception:  # noqa: BLE001
+                bad += 1
+                print("没过 %s\n%s" % (name, "".join(traceback.format_exc().splitlines(True)[-6:])))
+    print("自检 %d 项，没过 %d 项" % (n, bad))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

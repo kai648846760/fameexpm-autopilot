@@ -20,6 +20,7 @@ Send me、需求群、私聊、文档评论、妙记 ── user-lark-cli watch 
 | `pm/lark.py`、`pm/agents.py` | 唯一碰 user-lark-cli、Paseo 的地方 |
 | `install.sh`、`scripts/tools.sh` | 一条命令装齐工具、扫码、认人、填知识库、启动 |
 | `pm/device.py`、`pm/data.py` | App 验收挑设备、开模拟器；查 PostHog |
+| `pm/update.py` | 自动更新、退回、打包日志 |
 | `prompts/`、`skills/FameexPM/` | 助理的开工说明和每一步怎么做 |
 
 ## 为什么这样
@@ -31,10 +32,15 @@ Send me、需求群、私聊、文档评论、妙记 ── user-lark-cli watch 
 - **写入只做一次**：读可以重试，写不重试。说不准写进去没有就报出来，让人先看。
 - **助理之间不聊起来**：对方带 AI 署名的，点名问才理，一个来回为止。
 - **绕过检查会被发现**：每 5 分钟看一次 agent 跑过的命令，直接用 user-lark-cli 往外说话的会被停下。这是事后发现，不是事前拦住。
+- **更新只认版本号**：产品电脑只装打了 `v1.2.3` 标签的提交，`main` 上没打标签的不会过去。装完跑自检、重启、等它活过来，哪步不过就退回，并跳过这个版本。
+- **日志打包默认去掉**：认得出的固定句式、报错类型、代码行号才留，带中文的报错说明换成「…」。
+- **看板按「球在谁手里」分组**：等产品定的排最前；上线后还要验收和回看，所以上线不等于已完成。
 - **不用钩子，不绑定后端**：换后端改 `agent.provider`。
 
 ## 改代码
 
 `python3 -I -B tests/run.py` 离线自检，不到一秒。改完 `scripts/service.sh restart`。
+
+发给所有人：`git tag -a v1.2.3 -m "改了什么，一句一行"`，再 `git push origin main v1.2.3`。说明会原样出现在产品的更新提醒里，写给产品看。
 
 真飞书演练时设 `FPM_STATE`、`FPM_LOCAL` 指到别处，不要动正在用的 `state/`。

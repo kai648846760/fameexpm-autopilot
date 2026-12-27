@@ -3,6 +3,7 @@
 import datetime
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -13,7 +14,7 @@ sys.path.insert(0, ROOT)
 TMP = tempfile.TemporaryDirectory(prefix="fpm-test-")
 os.environ["FPM_STATE"], os.environ["FPM_LOCAL"] = os.path.join(TMP.name, "s"), os.path.join(TMP.name, "none.json")
 
-from pm import clock, data, device, gateway, kb, pool, prompt, queue, route, settings  # noqa: E402
+from pm import clock, data, device, gateway, kb, pool, prompt, queue, route, settings, update  # noqa: E402
 from pm import text as T  # noqa: E402
 from pm.agents import AgentError, PaseoDown  # noqa: E402
 from pm.gateway import BYPASS_RE, Gateway  # noqa: E402
@@ -69,7 +70,7 @@ class FakeLark:
     def rows(self, base, table, flt, select, limit=3000):
         self._chk("rows")
         if "项目ID" in select:
-            return [{"项目ID": "PR-01001", "上线时间": "2027-01-10 00:00"}] if "PR-01001" in flt else []
+            return [{"项目ID": "PR-01001", "上线时间": "2027-01-10 00:00", "风险项": ["高风险"], "服务端成员": [{"id": "3", "name": "丙"}], "测试执行人": [{"id": "4", "name": "丁"}]}] if "PR-01001" in flt else []
         m = re.match(r"需求ID is (\S+)", flt)
         return [r for r in self.pool if (r["需求ID"] == m.group(1) if m else r["产品负责人*"][0]["id"] in flt)]
 
@@ -344,7 +345,30 @@ def t_board_no_rewrites():
     assert len(lk.tasks) == 1 and len(lk.updates) == n
     lk.pool[0][pool.STATUS] = ["已上线"]
     g.scan_pool(); g.sync_board()
-    assert any(a[1] == "complete" for a in lk.updates)
+    last = lambda: g.st.read("board")["tasks"]["PR-01001"]["last"]                # noqa: E731
+    assert last()["group"] == "验收和上线" and last()["阶段"] == "上线"              # 刚上线还要生产验收，不能收起来
+    with g.st.edit("pool") as d:
+        d["PR-01001"]["done_at"] = time.time() - 8 * 86400
+    g.sync_board()
+    assert last()["group"] == "上线后回看" and last()["阶段"] == "回看" and not any(a[1] == "complete" for a in lk.updates)
+    with g.st.edit("pool") as d:
+        d["PR-01001"]["done_at"] = time.time() - 40 * 86400
+    g.scan_pool(); g.sync_board()
+    assert last()["group"] == "已完成" and any(a[1] == "complete" for a in lk.updates)
+
+
+def t_board_waiting():
+    g, lk, ag = world()
+    last = lambda: g.st.read("board")["tasks"]["PR-01001"]["last"]                # noqa: E731
+    assert last()["group"] == "研发和测试" and last()["谁在做"] == "后端 丙；测试 丁" and last()["风险"] == "高风险"
+    g.talk.say("PR-01001", "PRD 3.2 补好了。\n第二行")
+    assert last()["最新进展"] == "PRD 3.2 补好了。"
+    g.talk.say("PR-01001", "旧仓位怎么算？", ask=True, options=["按老的", "按新的"])
+    assert last()["group"] == "等你定" and "旧仓位怎么算" in last()["等你定什么"]
+    g.sync_board()
+    assert last()["group"] == "等你定" and last()["最新进展"] == "PRD 3.2 补好了。"  # 定时同步不会把它挪走、冲掉
+    g.talk.answer("PR-01001", "A")
+    assert last()["group"] == "研发和测试" and last()["等你定什么"] == "" and any("--clear" in a for a in lk.updates)
 
 
 def t_board_in_batches():
@@ -749,6 +773,91 @@ def t_kb():
     rows = k.search("追踪委托 激活价格")
     assert rows[0]["level"] == "现行规则" and "立即激活" in rows[0]["lines"][0] and any(r["where"] == "读不到" for r in rows)
     assert "没有记录" in kb.KB.show([])
+
+
+def _repos():
+    d = tempfile.mkdtemp(dir=TMP.name)
+    o, c = os.path.join(d, "o"), os.path.join(d, "c")
+    run = lambda *a, at=o: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", at] + list(a), check=True, capture_output=True)   # noqa: E731
+    def rel(text, tag=None):
+        with open(os.path.join(o, "a.txt"), "w") as f:
+            f.write(text)
+        run("add", "."); run("commit", "-qm", text)
+        if tag:
+            run("tag", "-a", tag, "-m", "说明 " + tag)
+    os.mkdir(o); run("init", "-q", "-b", "main"); rel("1", "v1.0.9")
+    subprocess.run(["git", "clone", "-q", o, c], check=True, capture_output=True)
+    return c, rel
+
+
+class _Run:
+    """假的安装、自检、常驻任务。"""
+    def __init__(self, fail=""): self.fail, self.got = fail, []
+
+    def __call__(self, *a):
+        self.got.append(" ".join(a))
+        return subprocess.CompletedProcess(a, 1 if self.fail and self.fail in self.got[-1] else 0, "", "")
+
+
+def _txt(c): return open(os.path.join(c, "a.txt")).read()
+
+
+def t_update_and_back():
+    st, (c, rel) = Store(), _repos()
+    r = _Run(); u = update.Updater(st, c, r, lambda t: True)
+    assert u.update()[0] is False and not r.got
+    rel("没打版本号")
+    assert u.update()[0] is False and _txt(c) == "1"                 # main 上的半成品不装
+    rel("2", "v1.0.10")                                              # 10 比 9 新，不能按文字比
+    did, m = u.update()
+    assert did and _txt(c) == "2" and "说明 v1.0.10" in m and any("service.sh restart" in x for x in r.got)
+    assert "退回" in u.back() and _txt(c) == "1"
+    assert u.update(auto=True)[0] is False and _txt(c) == "1"        # 手动退回的，自动更新不再装它
+    rel("3", "v1.1.0")
+    assert u.update(auto=True)[0] and _txt(c) == "3"
+
+
+def t_update_bad_version_rolls_back():
+    for fail, alive in (("tests/run.py", True), ("", False)):
+        st, (c, rel) = Store(), _repos()
+        with st.edit("update") as d:
+            d.clear()
+        rel("坏的", "v2.0.0")
+        r = _Run(fail); u = update.Updater(st, c, r, lambda t, a=alive: a)
+        try:
+            u.update(auto=True)
+            raise AssertionError("坏版本装上了")
+        except LarkError as e:
+            assert "已退回" in str(e)
+        assert _txt(c) == "1" and st.read("update")["skip"] == "v2.0.0"
+        assert u.update(auto=True)[0] is False
+    with open(os.path.join(c, "a.txt"), "w") as f:
+        f.write("自己改的")
+    try:
+        u.update()
+        raise AssertionError("改过的文件被盖掉了")
+    except LarkError as e:
+        assert "被改过" in str(e) and _txt(c) == "自己改的"
+
+
+def t_scrub():
+    T1 = "2026-12-28 00:15:21,119 "
+    secret = ("张三", "乙", "提币", "13800138000", "abc@x.com", "Doc123AAAAAAAAAAAAAAAAAAAA", "phc_abcdefgh1234", "hunter2", "7000000000000000001")
+    for s in (T1 + "WARNING 提醒没发出去：提币 PR-1（code 1 张三说：提币限额 https://x.com/docx/Doc123AAAAAAAAAAAAAAAAAAAA）", T1 + "INFO 使用者 张三，在跟 2 个需求",
+              T1 + "ERROR 飞书读不到：im messages：token=hunter2 abc@x.com 13800138000 7000000000000000001", "pm.lark.LarkError: im send：提币给乙 phc_abcdefgh1234", "    提币限额是多少", '{"text": "提币 hunter2"}'):
+        out = update.scrub(s, ("张三",))
+        assert not any(x in out for x in secret), out
+    assert update.scrub(T1 + "WARNING 长连接断了，20 秒后重连") == T1 + "WARNING 长连接断了，20 秒后重连"
+    assert "KeyError" in update.scrub("KeyError: 'id'") and "gateway.py" in update.scrub('  File "/Users/zhang/x/pm/gateway.py", line 3, in run')
+
+
+def t_report():
+    st = Store()
+    with st.edit("queue") as d:
+        d["x"] = {"req": "PR-01001", "text": "聊天原文", "state": "queued", "tries": 2}
+    out = update.report(settings.load(), st, os.path.join(TMP.name, "r.txt"))
+    s = open(out, encoding="utf-8").read()
+    assert "聊天原文" not in s and "排队：1 条" in s and oct(os.stat(out).st_mode)[-3:] == "600"
 
 
 def t_prompts_and_docs():

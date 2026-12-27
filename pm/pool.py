@@ -49,16 +49,19 @@ def one(lark, cfg, req):
     return parse(rows[0]) if rows else None
 
 
+WHO = (("服务端成员", "后端"), ("web端成员", "Web"), ("APP端成员", "App"), ("测试执行人", "测试"), ("项目经理", "项管"))
+
+
 def projects(lark, cfg, reqs):
-    """项目管理表里的上线时间、项目经理、测试。"""
+    """项目管理表里的上线时间、风险、谁在做。"""
     if not reqs:
         return {}
     p = cfg["places"]
     rows = lark.rows(p["base"], p["project_table"], " || ".join("项目ID is %s" % r for r in sorted(reqs)),
-                     ["项目ID", "上线时间", "项目状态", "项目经理", "测试执行人"])
+                     ["项目ID", "上线时间", "风险项"] + [k for k, _ in WHO])
     names = lambda v: "、".join(x["name"] for x in v or [])       # noqa: E731
-    return {r["项目ID"]: {"online": (r.get("上线时间") or "")[:10], "pm": names(r.get("项目经理")), "qa": names(r.get("测试执行人"))}
-            for r in rows}
+    return {r["项目ID"]: {"online": (r.get("上线时间") or "")[:10], "risk": _one(r.get("风险项")),
+                        "who": "；".join("%s %s" % (n, names(r[k])) for k, n in WHO if r.get(k))} for r in rows}
 
 
 def phase(cfg, status):

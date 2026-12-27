@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from queue import Empty, Queue
@@ -175,12 +176,17 @@ class Gateway:
             return
         old = self.st.read("board").get("tasks") or {}
         reqs = dict(self.reqs)
-        for r in old:                               # 看板上有、已经不跟的，也要收到已完成
-            if r not in reqs and (old[r].get("last") or {}).get("group") != "已完成":
-                x = self.st.read("pool").get(r)
-                if x and pool.phase(self.cfg, x["status"]) == "done":
-                    reqs[r] = {"req": r, "name": old[r]["last"].get("title", r).replace(r, "", 1).strip(), "status": x["status"], "doc": x["doc"]}
-        n = self.talk.board.sync(reqs, proj, self.talk.waiting_reqs(), self.ai_states())
+        seen, ended = self.st.read("pool"), set()
+        for r, x in list(reqs.items()):
+            reqs[r] = dict(x, done_at=(seen.get(r) or {}).get("done_at"))
+        for r in old:                               # 看板上有、不跟了的：回看完、取消的收进已完成，挂起的放一边
+            last, x = old[r].get("last") or {}, seen.get(r)
+            if r not in reqs and last.get("group") != "已完成" and x and (pool.phase(self.cfg, x["status"]) == "done" or x["status"] == "已挂起"):
+                reqs[r] = {"req": r, "name": last.get("title", r).replace(r, "", 1).strip(), "status": x["status"], "doc": x["doc"], "priority": last.get("优先级")}
+                proj.setdefault(r, {"online": last.get("due"), "who": last.get("谁在做"), "risk": last.get("风险")})
+                if x["status"] != "已挂起":
+                    ended.add(r)
+        n = self.talk.board.sync(reqs, proj, {r: self.talk.wait_text(r) for r in self.talk.waiting_reqs()}, self.ai_states(), ended)
         if n:
             log.info("看板改了 %d 处", n)
         if n >= BATCH:
@@ -191,8 +197,8 @@ class Gateway:
             live = self.ag.all()
         except AgentError:
             return {}
-        paused, wait = set(self.st.read("pause").get("reqs") or []), self.talk.waiting_reqs()
-        return {r: "暂停" if r in paused else "等你定" if r in wait else
+        paused = set(self.st.read("pause").get("reqs") or [])
+        return {r: "暂停" if r in paused else
                 {"running": "处理中", "error": "出错"}.get((live.get(r) or {}).get("status"), "空闲") for r in self.reqs}
 
     def poll_comments(self):
@@ -372,6 +378,19 @@ class Gateway:
         if self.talk.waiting_reqs():
             self.talk.card("今天等你定的", self.router.status(), "orange")
 
+    def self_update(self):
+        """每天到点后看一次有没有新版本。另起一个进程做：更新要重启这里。"""
+        n, day = clock.now(self.cfg), clock.now(self.cfg).strftime("%Y-%m-%d")
+        if os.environ.get("FPM_STATE") or not self.cfg["update"]["auto"] or n.hour < self.cfg["update"]["hour"] or self.st.read("health").get("updated") == day:
+            return
+        if any(m["state"] == "queued" for m in self.st.read("queue").values()):
+            return                                          # 还有话没送出去，等一会儿
+        with self.st.edit("health") as h:
+            h["updated"] = day
+        with open(settings.REPO / "logs/update.log", "a") as f:
+            subprocess.Popen([sys.executable, "-I", "-B", str(settings.REPO / "pm.py"), "update", "--auto"], stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+        log.info("更新：去看有没有新版本")
+
     def beat(self):
         with self.st.edit("health") as h:
             h.update(alive=time.time(), connected=self.connected, pid=os.getpid())
@@ -409,6 +428,7 @@ class Gateway:
         self.every("reconcile", c["poll"]["reconcile_sec"], self.reconcile, now)
         self.every("audit", 300, self.audit, now)
         self.every("expire", 3600, self.talk.expire, now)
+        self.every("update", 600, self.self_update, now)
         self.every("morning", 300, self.morning, now)
         self.every("devices", 300, self.devices, now)
         self.every("tidy", 3600, self.tidy, now)

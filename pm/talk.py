@@ -108,7 +108,9 @@ class Talk:
             done.append("Send me")
         self.st.log("said", {"req": req, "text": full[:500], "ask": aid})
         if ask:
-            self.board.set(req, **{"group": "待查看", "AI 状态": "等你定"})
+            self.board.wait(req, self.wait_text(req))
+        elif req != "POOL":
+            self.board.set(req, **{"最新进展": T.visible(first)[:200]})
         return "已写到%s%s" % ("、".join(done), "，编号 %s" % aid if aid else "")
 
     def unanswered(self, req):
@@ -121,6 +123,11 @@ class Talk:
 
     def open_asks(self, req=None):
         return {k: v for k, v in self.st.read("asks").items() if v["state"] == "open" and req in (None, v["req"])}
+
+    def wait_text(self, req):
+        """看板上「等你定什么」：每件一句。"""
+        ds = ["%s 要发出去的草稿：%s" % (k, T.visible(v["text"]).split("\n")[0][:40]) for k, v in self.st.read("drafts").items() if v["state"] == "open" and v["req"] == req]
+        return "；".join(["%s %s" % (k, T.visible(v["text"]).split("\n")[0][:60]) for k, v in self.open_asks(req).items()] + ds)
 
     def waiting_reqs(self):
         d = {v["req"] for v in self.open_asks().values()}
@@ -144,6 +151,7 @@ class Talk:
             return text                                 # 任务评论里随口一句，不当成答了那道选择题
         with self.st.edit("asks") as d:
             d[aid].update(state="done", answer=got, done=time.time())
+        self.board.wait(req, self.wait_text(req))
         return "（回你的问题 %s「%s」）%s" % (aid, a["text"].split("\n")[0][:80], got)
 
     # ================================ 发给同事
@@ -212,6 +220,7 @@ class Talk:
         self.board.say(d["req"], "待你确认 %s：\n%s\n\n回「发 %s」发出去，回「不发 %s」作废。" % (did, d["text"], did, did))
         with self.st.edit("drafts") as box:
             box[did]["card"] = mid
+        self.board.wait(d["req"], self.wait_text(d["req"]))
         return did
 
     def settle_draft(self, did, text):
@@ -225,6 +234,7 @@ class Talk:
             if box[did]["state"] != "open":
                 return None
             box[did]["state"] = state
+        self.board.wait(d["req"], self.wait_text(d["req"]))
         if yes:
             try:
                 self._out(d)

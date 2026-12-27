@@ -9,7 +9,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pm import clock, data, device, identity, kb, pool, queue, settings  # noqa: E402
+from pm import clock, data, device, identity, kb, pool, queue, settings, update  # noqa: E402
 from pm.lark import AuthError, Lark, LarkError, Uncertain  # noqa: E402
 from pm.store import Store  # noqa: E402
 from pm.talk import Refused, Talk  # noqa: E402
@@ -54,6 +54,7 @@ def cmd_status(a):
     age = time.time() - h.get("alive", 0)
     print("使用者：%s" % (me.get("name") or "还没认出来（网关没成功跑过）"))
     print("网关：%s" % ("在跑" if age < 120 else "没在跑（最后一次 %s）" % clock.fmt(cfg, h["alive"]) if h.get("alive") else "没跑过"))
+    print("版本：%s" % update.version())
     print("长连接：%s" % ("连着" if h.get("connected") and age < 120 else "断着"))
     print("暂停：%s" % ("全部" if st.read("pause").get("all") else "、".join(st.read("pause").get("reqs") or []) or "没有"))
     print("看板：%s，%d 张任务" % ("好了" if st.read("board").get("ready") else "还没建", len(st.read("board").get("tasks") or {})))
@@ -211,6 +212,28 @@ def cmd_config(a):
     return 1 if bad else 0
 
 
+def cmd_update(a):
+    cfg, st = settings.load(), Store()
+    u = update.Updater(st)
+    if a.check:
+        t = update.newest()
+        return print("有新版本 %s，现在是 %s" % (t, update.version()) if t else "已经是最新的（%s）" % update.version())
+    try:
+        did, msg = (True, u.back()) if a.back else u.update(auto=a.auto)
+    except LarkError as e:
+        did, msg = None, str(e)
+    print(msg)
+    if a.auto and (did or (did is None and "没装成" in msg)):          # 半夜自己更新的，在 Send me 里说一声
+        head, _, rest = msg.partition("\n")
+        ctx()[4].card("更新好了" if did else "更新没装成", "**%s**\n%s" % (head, rest or "不用你做什么。"), "green" if did else "orange")
+    return 1 if did is None else 0
+
+
+def cmd_report(a):
+    out = os.path.expanduser(a.out or "~/Desktop/产品助理诊断_%s.txt" % time.strftime("%Y%m%d_%H%M"))
+    print("在这里：%s\n先打开看一眼，再发给给你装程序的人。" % update.report(settings.load(), Store(), out))
+
+
 def cmd_whoami(a):
     cfg = settings.load()
     lark = Lark(cfg["tools"]["lark"])
@@ -294,6 +317,12 @@ def main(argv=None):
     x.add_argument("action", nargs="?", choices=["check", "show", "get", "set"], default="check")
     x.add_argument("key", nargs="?")
     x.add_argument("value", nargs="?")
+    x = add("update", cmd_update, "更新到最新版本；没装成会自动退回")
+    x.add_argument("--check", action="store_true", help="只看有没有新的")
+    x.add_argument("--back", action="store_true", help="退回上一次更新之前的版本")
+    x.add_argument("--auto", action="store_true", help="网关每天自己跑的，不用手动加")
+    x = add("report", cmd_report, "打包日志发给别人看（去掉聊天内容、账号、密钥）")
+    x.add_argument("--out", help="存到哪，默认在桌面")
     x = add("setup", cmd_setup, "填知识库地址（安装时会问）")
     x.add_argument("--wiki")
     x.add_argument("--again", action="store_true")

@@ -91,6 +91,8 @@ DEFAULTS = {
         "dm_max": 300, "group_max": 600, "draft_expire_hours": 48, "ai_rounds": 1,
     },
     "say": {"max_per_hour": 8, "urgent": True},
+    # ---- 自动更新：只装打了版本号的；没装成会自动退回
+    "update": {"auto": True, "hour": 5},
     "review_days": [7, 30],     # 上线后第几天回看数据
 }
 

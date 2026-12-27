@@ -35,9 +35,12 @@ need() {
   elif [ "$MODE" = check ]; then bad "缺 $1（$2），或者太旧：运行 ./install.sh"
   else echo "  正在装 $1（$2）…"; "add_$f" && "has_$f" && ok "$1 装好了" || bad "$1 没装成：多半是网络，开代理再跑一次"; fi
 }
-need node "网页驱动要用"
+need node "网页和 App 驱动要用"
 need playwright-cli "看网页、Web 验收"
 need user-lark-cli "用你的账号操作飞书"
+need agent-device "App 验收"
+need adb "连安卓手机"
+need posthog-cli "查使用数据"
 case "$BACK" in claude|codex) need "$BACK" "助理用的模型" ;; *) warn "后端是 ${BACK}，请自己确认在 Paseo 里能用" ;; esac
 need paseo "助理在里面跑"
 if has_playwright_cli; then
@@ -62,11 +65,20 @@ if ! pm whoami >/dev/null 2>&1; then bad "没登录成：$(echo "$WHO" | head -2
 echo "$WHO" | sed 's/^/  /'
 case "$WHO" in *没认出*) warn "也能装。在需求池「产品负责人」填上自己，5 分钟内会认到" ;; *) ok "认出来了" ;; esac
 
-echo "== 3/5 知识库"
+echo "== 3/5 知识库和数据"
 if [ "$MODE" = check ]; then OUT="$(pm setup --check 2>&1)" && ok "$OUT" || bad "$OUT"
 elif [ -n "$WIKI" ]; then pm setup --wiki "$WIKI" && ok "知识库定了" || bad "这个知识库地址用不了"
 else pm setup && ok "知识库定了" || bad "知识库还没定"; fi
 OUT="$(pm config check 2>&1)" && ok "配置没有问题" || bad "$OUT"
+
+if [ "$(pm config get posthog.enabled)" = true ]; then       # 用他自己的 PostHog 账号：登着谁要让他看见，不对就换
+  if [ "$MODE" = install ] && [ -t 0 ]; then
+    if PH="$(pm data --whoami 2>/dev/null)"; then printf '  PostHog 登录着：%s\n  是你自己的账号就回车，不是就输入 n 换一个：' "$PH"; read -r a; [ "$a" = n ] || [ "$a" = N ] && posthog-cli login
+    else printf '  用你自己的 PostHog 账号登录，查使用数据用。回车 = 现在登录，输入 0 = 先不登：'; read -r a; [ "$a" = 0 ] || posthog-cli login; fi
+  fi
+  if PH="$(pm data --whoami 2>/dev/null)"; then ok "PostHog 账号：$PH"; pm data --check 2>&1 | cut -c1-120 | sed 's/^/    /'
+  else warn "PostHog 没登录，查不了使用数据，不影响别的。以后要用：posthog-cli login"; fi
+fi
 
 echo "== 4/5 工作区 $WS"
 [ "$REPO" = "$WS/project/fameexpm-autopilot" ] && ok "仓库位置" || bad "仓库要在 <工作区>/project/fameexpm-autopilot"
@@ -86,7 +98,7 @@ OUT="$("$PY" -I -B "$REPO/tests/run.py" 2>&1)" && ok "$(echo "$OUT" | tail -1)" 
 echo "== 5/5 启动"
 if [ "$SERVICE" = 0 ]; then warn "按要求没管常驻任务"; finish "启动：scripts/service.sh install"; fi
 SP="$(bash "$REPO/scripts/service.sh" path)"           # 常驻任务看不到终端的设置，按它的环境试一遍
-for t in user-lark-cli playwright-cli; do
+for t in user-lark-cli playwright-cli agent-device adb; do
   env -i HOME="$HOME" PATH="$SP" LANG=en_US.UTF-8 "$t" --version >/dev/null 2>&1 && ok "常驻任务里能用 $t" || bad "常驻任务里用不了 $t"
 done
 if [ "$MODE" = install ]; then [ "$FAILS" = 0 ] && bash "$REPO/scripts/service.sh" install || warn "上面还有不行的，先不启动"; fi

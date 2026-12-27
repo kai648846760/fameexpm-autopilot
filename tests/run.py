@@ -13,7 +13,7 @@ sys.path.insert(0, ROOT)
 TMP = tempfile.TemporaryDirectory(prefix="fpm-test-")
 os.environ["FPM_STATE"], os.environ["FPM_LOCAL"] = os.path.join(TMP.name, "s"), os.path.join(TMP.name, "none.json")
 
-from pm import clock, gateway, kb, pool, prompt, queue, settings  # noqa: E402
+from pm import clock, data, device, gateway, kb, pool, prompt, queue, settings  # noqa: E402
 from pm import text as T  # noqa: E402
 from pm.agents import AgentError, PaseoDown  # noqa: E402
 from pm.gateway import BYPASS_RE, Gateway  # noqa: E402
@@ -586,6 +586,83 @@ def t_text():
 def t_settings():
     assert settings.unknown({"knowledge": {"wiki_url": "x"}, "_说明": 1}) == []
     assert len(settings.unknown({"knowlege": {}, "agent": {"max_running": "3"}})) == 2
+
+
+def t_device_choice():
+    app = settings.DEFAULTS["app"]
+    A = {"platform": "android", "id": "A", "name": "安卓", "kind": "device", "target": "mobile", "booted": True}
+    I = dict(A, platform="ios", id="I", name="iPhone")
+    E = dict(A, id="emulator-5554", kind="emulator")
+    c = lambda rows, miss="", **kw: device.choose(rows, dict(app, **kw), miss)      # noqa: E731
+    assert c([I, A])[0]["id"] == "A" and c([I, E])[0]["id"] == "I"
+    assert c([])[0] is None and c([E])[0] is None and c([dict(A, booted=False)])[0] is None
+    got, notes = c([I], "没装 Xcode")
+    assert got is None and "Xcode" in notes[0]
+    assert c([A, dict(A, id="B")], serial="B")[0]["id"] == "B" and c([A], prefer=["emulator"])[0] is None
+    refused(1, c, [], prefer=["android"])
+
+
+def t_device_lease():
+    g, lk, ag = world()
+    calls, old = [], (device.connected, device.run, device.start_emulator, device.stop_emulator, device.booted)
+    device.connected = lambda: ([], [])
+    device.run = lambda *a, **k: (calls.append(a), (0, "", ""))[1]
+    device.start_emulator, device.stop_emulator, device.booted = lambda c: calls.append("开"), lambda: calls.append("关"), lambda: True
+    try:
+        d = device.take(g.cfg, g.st, "PR-01001")
+        assert d["id"] == device.SERIAL and "模拟器" in device.show(g.cfg, d) and "pr01001" in device.show(g.cfg, d)
+        device.take(g.cfg, g.st, "PR-01001"); assert calls.count("开") == 1
+        refused(10, device.take, g.cfg, g.st, "PR-01002")
+        assert not device.release(g.st, "PR-01002")
+        late = time.time() + 3600
+        assert not device.reap(g.cfg, g.st, {"PR-01001": {"status": "running"}}, {"running"}, late)
+        assert not device.reap(g.cfg, g.st, {}, {"running"})
+        assert device.reap(g.cfg, g.st, {"PR-01001": {"status": "idle"}}, {"running"}, late) and "关" in calls and not g.st.read("device")
+
+        def boom(c):
+            raise Refused(1, "起不来")
+        device.start_emulator = boom
+        refused(1, device.take, g.cfg, g.st, "PR-01001"); assert not g.st.read("device")
+    finally:
+        device.connected, device.run, device.start_emulator, device.stop_emulator, device.booted = old
+
+
+def t_data_read_only():
+    for q in ("drop table x", "insert into x", " alter table"):
+        try:
+            data.sql(settings.load(), "test", q)
+        except LarkError as e:
+            assert "只能查" in str(e)
+        else:
+            raise AssertionError(q)
+    for c in ("posthog-cli api call insight-create '{}'", "posthog-cli api call --confirm x", "posthog-cli api call --project-id 1 feature-flag-delete '{}'"):
+        assert data.WRITE_RE.search(c), c
+    for c in ("posthog-cli api call --json execute-sql '{}'", "posthog-cli api call query-trends '{}'", "posthog-cli login"):
+        assert not data.WRITE_RE.search(c), c
+
+
+def t_posthog_own_account():
+    cfg, seen, old = settings.load(), [], data.subprocess.run
+    os.environ["POSTHOG_CLI_API_KEY"] = "别人的"
+
+    class R:
+        returncode, stderr = 0, ""
+
+    def fake(a, **k):
+        seen.append(k["env"])
+        r = R()
+        r.stdout = '{"results":[{"id":"o1","name":"FameEX"},{"id":"o2","name":"FameEX(PRE)"}]}' if "organizations-list" in a else \
+            '[{"id": %d}]' % (1 if "o1" in a else 2) if "projects-get" in a else '{"results":"c\\n5"}'
+        return r
+    data.subprocess.run = fake
+    try:
+        assert data.project(cfg, "prod") == 1 and data.project(cfg, "pre") == 2
+        rows = data.check(cfg, world()[0].st)
+        assert [ok for _, ok, _ in rows] == [True, True, False] and "邀请你" in rows[2][2]
+        assert not any("POSTHOG_CLI_API_KEY" in e for e in seen)
+    finally:
+        data.subprocess.run = old
+        del os.environ["POSTHOG_CLI_API_KEY"]
 
 
 def t_config_put():

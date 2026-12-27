@@ -26,6 +26,8 @@
 | 主动找同事 | `send --user 用户ID --text-file 文件` |
 | 查业务规则 | `kb search 关键词 关键词` |
 | 看、回填需求池 | `pool show`、`pool set --field 字段 --value 值` |
+| 查使用数据 | `data --env prod --text-file q.sql`（PostHog，只查） |
+| App 验收 | `device take`，用完 `device release` |
 | 到点再做 | `wake --at "2026-12-29 10:00" 要做什么` |
 
 - 你在对话里写的字{{OWNER}}看不到，只有 `say` 写出去的看得到。{{OWNER}}说的话必须用 `say` 回一句。

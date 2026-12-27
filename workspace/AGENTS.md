@@ -35,6 +35,8 @@
 - 对人说话只用 `pm.py say` 和 `pm.py send`。
 - 写入报「不确定」时，先读回来看，不直接重写。
 - 网页只用 `playwright-cli -s=<需求号> …`，用完立刻 `close`，不关别的会话。做法见 `skills/FameexPM/reference/web.md`。
+- App 只用 `agent-device`，设备用 `pm.py device take` 拿，用完 `device release`。做法见 `skills/FameexPM/reference/app.md`。
+- 数据从 PostHog 查：`pm.py data`，只查不改。
 - 金额、比例、精度、天数写脚本算，把脚本和输入留在需求目录。
 
 ## 5. 不做的

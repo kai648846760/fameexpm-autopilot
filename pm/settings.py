@@ -15,6 +15,7 @@ DEFAULTS = {
         "lark": "user-lark-cli",
         "paseo": "/Applications/Paseo.app/Contents/Resources/bin/paseo",
         "gbrain": "gbrain",
+        "posthog": "posthog-cli",
     },
     # provider = Paseo 里的后端名；model 空 = 后端自己的默认；mode 空 = 按 MODES 取
     "agent": {"provider": "claude", "model": "", "mode": "", "max_running": 3},
@@ -51,6 +52,21 @@ DEFAULTS = {
         "headed": False,        # True = 打开看得见的浏览器窗口
         "viewport": [1440, 900],
     },
+    # ---- App 验收：只用 agent-device
+    "app": {
+        "package": "com.tencent.ex",
+        "ios_bundle": "",
+        "prefer": ["android", "ios", "emulator"],       # 先真机后模拟器；只想用模拟器就只留 emulator
+        "serial": "",           # 接了好几台手机时，指定用哪台
+        "image": "system-images;android-35;google_apis;{abi}",
+        "headless": True,       # False = 看得见模拟器窗口
+        "ram_mb": 2048,
+        "idle_min": 30,         # 助理停下多久还占着设备，就收回来
+        "ios_team_id": "",      # 驱动 iPhone 要 Xcode 和苹果开发者签名
+        "ios_runner_bundle": "",
+    },
+    # ---- 数据：用使用者自己的 PostHog 账号（posthog-cli login）。项目编号 0 = 按他账号看得到的组织名自动找
+    "posthog": {"enabled": True, "prod": 0, "pre": 0, "test": 0, "org_prod": "FameEX", "org_pre": "FameEX(PRE)", "org_test": "FameEX(TEST)"},
     # ---- 任务看板
     "board": {
         "enabled": True,

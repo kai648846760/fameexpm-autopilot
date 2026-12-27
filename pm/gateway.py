@@ -11,7 +11,7 @@ import threading
 import time
 from queue import Empty, Queue
 
-from pm import clock, identity, pool, queue, settings
+from pm import clock, data, device, identity, pool, queue, settings
 from pm.agents import BUSY, AgentError, Agents
 from pm.board import BATCH, BY_STATUS
 from pm.kb import KB
@@ -322,7 +322,7 @@ class Gateway:
         seen = self.st.read("audit")
         for r, a in live.items():
             try:
-                bad = [(i, c) for i, c in self.ag.commands(a["id"]) if i and i not in seen and BYPASS_RE.search(c)]
+                bad = [(i, c) for i, c in self.ag.commands(a["id"]) if i and i not in seen and (BYPASS_RE.search(c) or data.WRITE_RE.search(c))]
             except AgentError:
                 continue
             if bad:
@@ -331,7 +331,7 @@ class Gateway:
                 with self.st.edit("pause") as p:
                     p["reqs"] = sorted(set(p.get("reqs") or []) | {r})
                 self.router._quiet(self.ag.stop, a["id"])
-                self.alert("%s 停下了：绕过检查直接写飞书" % r, "**先看看这条命令做了什么**\n%s\n没问题就发 `#继续 %s`。" % (bad[0][1][:300], r), "red")
+                self.alert("%s 停下了：绕过检查直接往外写" % r, "**先看看这条命令做了什么**\n%s\n没问题就发 `#继续 %s`。" % (bad[0][1][:300], r), "red")
 
     def tidy(self):
         """不再跟的（回看做完了、退回积压了），空闲着的 agent 归档。"""
@@ -344,6 +344,14 @@ class Gateway:
             if r not in busy and a["status"] not in BUSY:
                 self.router._quiet(self.ag.archive, a["id"])
                 log.info("归档 %s", r)
+
+    def devices(self):
+        """占着手机、模拟器忘了还的收回来。"""
+        try:
+            if self.st.read("device") and device.reap(self.cfg, self.st, self.ag.all(), BUSY):
+                log.info("设备收回来了")
+        except AgentError:
+            pass
 
     def warm(self):
         def go():
@@ -402,6 +410,7 @@ class Gateway:
         self.every("audit", 300, self.audit, now)
         self.every("expire", 3600, self.talk.expire, now)
         self.every("morning", 300, self.morning, now)
+        self.every("devices", 300, self.devices, now)
         self.every("tidy", 3600, self.tidy, now)
         self.every("warm", c["knowledge"]["cache_hours"] * 3600, self.warm, now)
 

@@ -41,3 +41,8 @@ description: FameEX 产品同学跟需求的全流程：收需求、调研、写
 ## 看页面
 
 只用 `playwright-cli`，不用别的浏览器工具。Web 验收、看竞品、上线检查都照 [reference/web.md](reference/web.md)。打不开就告诉产品，不猜页面长什么样。
+
+## 看 App、查数据
+
+- App 只用 `agent-device`，设备用 `pm.py device take` 拿：[reference/app.md](reference/app.md)。
+- 使用数据和埋点从 PostHog 查：[reference/data.md](reference/data.md)。

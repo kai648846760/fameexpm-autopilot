@@ -10,10 +10,11 @@
 git clone https://github.com/kai648846760/fameexpm-autopilot.git ~/FameexPM/project/fameexpm-autopilot && ~/FameexPM/project/fameexpm-autopilot/install.sh
 ```
 
-它会自己装好要用的工具（user-lark-cli、playwright-cli、Claude Code、Paseo），不要管理员密码。中间只要你做两件事：
+它会自己装好要用的工具（user-lark-cli、playwright-cli、agent-device、posthog-cli、Claude Code、Paseo），不要管理员密码。中间只要你做三件事：
 
 1. 用手机飞书扫码。扫完它就认出你是谁、名下有哪些需求。
 2. 粘贴知识库链接，或直接回车用默认的。
+3. 登录**你自己的** PostHog 账号，用来查使用数据。没有账号就输入 0 跳过。
 
 最后一行写「可以用了」就好了。中途断了，再跑一次，做过的会跳过。电脑要开着、联网，它才能干活。
 
@@ -34,6 +35,13 @@ git clone https://github.com/kai648846760/fameexpm-autopilot.git ~/FameexPM/proj
 - 验收、评审、上线、延期、改需求，永远要你自己定。
 
 **让它停**：发 `#停`。飞书不通时，在终端运行 `python3 pm.py pause`。
+
+## App 验收用哪台设备
+
+每次验收 App 前先看接没接真机：有安卓用安卓，没有安卓用 iPhone，都没接才在后台开官方安卓模拟器，用完自动关。模拟器安装时不下载，第一次真要用到时才下（2 GB 左右）。
+
+- 安卓手机：打开「开发者选项」里的「USB 调试」，插上线，在手机上点允许。
+- iPhone：要装 Xcode，还要苹果开发者签名（`app.ios_team_id`、`app.ios_runner_bundle`）。没有就会用模拟器。
 
 ## 出问题时
 
@@ -62,6 +70,8 @@ scripts/service.sh restart                      # 生效
 
 - `knowledge.wiki_url`：「业务规则现状」建在哪个知识库页面下面。
 - `web.test`、`web.pre`、`web.prod`：验收时打开的网址；`web.headed` 设成 `true` 能看着它点。
+- `app.prefer`：设备顺序；`app.serial`：接了几台手机时指定一台；`app.headless` 设成 `false` 能看见模拟器窗口。
+- `posthog.prod`、`posthog.pre`、`posthog.test`：PostHog 项目编号，一般不用填，按你账号看得到的自动找。
 - `outreach.start_hour`、`outreach.end_hour`：几点到几点才主动找同事（迪拜时间）。
 - `knowledge.use_gbrain`：本机装了 GBrain 的可以打开，当补充。
 - `agent.max_running`：最多几个助理同时干活。

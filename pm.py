@@ -9,7 +9,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pm import clock, identity, kb, pool, queue, settings  # noqa: E402
+from pm import clock, data, device, identity, kb, pool, queue, settings  # noqa: E402
 from pm.lark import AuthError, Lark, LarkError, Uncertain  # noqa: E402
 from pm.store import Store  # noqa: E402
 from pm.talk import Refused, Talk  # noqa: E402
@@ -107,6 +107,33 @@ def cmd_pool(a):
         raise Refused(7, "改状态要有产品的原话：--owner-said。没有就先 say --ask")
     pool.update(lark, cfg, me, a.req, a.field, a.value)
     print("已写：%s 的「%s」= %s" % (a.req, a.field, a.value))
+
+
+def cmd_device(a):
+    cfg, st = settings.load(), Store()
+    if a.action == "list":
+        rows, notes = device.connected()
+        for r in rows:
+            print("%s\t%s\t%s\t%s" % (r["platform"], r["kind"], r["name"], r["id"]))
+        d = st.read("device")
+        return print("\n".join(notes + ["%s 在用" % d["req"] if d.get("req") else "现在没人用"]))
+    if a.action == "release":
+        return print("还回去了" if device.release(st, a.req) else "本来就没占着")
+    print(device.show(cfg, device.take(cfg, st, a.req)))
+
+
+def cmd_data(a):
+    cfg = settings.load()
+    st = Store()
+    if a.project:
+        return print(data.project(cfg, a.env, st))
+    if a.whoami:
+        return print(data.whoami(cfg))
+    if a.check:
+        rows = data.check(cfg, st)
+        print("\n".join("%s：%s" % (e, "能查，" + m if ok else "查不了，" + m) for e, ok, m in rows))
+        return 0 if any(ok for _, ok, _ in rows) else 1
+    print(data.sql(cfg, a.env, body(a), st))
 
 
 def cmd_wake(a):
@@ -252,6 +279,13 @@ def main(argv=None):
     x = add("wake", cmd_wake, "约个时间叫醒自己", 2)
     x.add_argument("--at", required=True, help="2026-12-29 10:00 / 2026-12-29 / 10:00（迪拜）")
     x.add_argument("why", nargs="+")
+    x = add("device", cmd_device, "App 验收用的设备：占、还、看", 2)
+    x.add_argument("action", choices=["take", "release", "list"])
+    x = add("data", cmd_data, "查 PostHog（只查不改）", 0, True)
+    x.add_argument("--env", choices=data.ENVS, default="prod")
+    x.add_argument("--check", action="store_true", help="看三个环境能不能查")
+    x.add_argument("--whoami", action="store_true", help="登录的是谁的 PostHog 账号")
+    x.add_argument("--project", action="store_true", help="这个环境的项目编号")
     add("relay", cmd_relay, "把话转给另一个需求的 agent", 1, True)
     add("pause", cmd_pause, "全部停下（飞书不通时也能用）")
     add("resume", cmd_pause, "恢复")
@@ -265,7 +299,7 @@ def main(argv=None):
     x.add_argument("--check", action="store_true")
     add("reset-identity", cmd_reset, "换人用：收起旧状态，重新认人")
     a = p.parse_args(argv)
-    if getattr(a, "req", "x") is None and a.cmd not in ("kb",) and not (a.cmd == "pool" and a.action == "list"):
+    if getattr(a, "req", "x") is None and a.cmd not in ("kb",) and not (a.cmd in ("pool", "device") and a.action == "list"):
         p.error("要给 --req")
     try:
         return a.f(a) or 0

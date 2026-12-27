@@ -8,7 +8,7 @@ LABEL=com.fameexpm.gateway; DOMAIN="gui/$(id -u)"; PLIST="$HOME/Library/LaunchAg
 PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 service_path() {
   local fixed="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Paseo.app/Contents/Resources/bin" extra="" t p d
-  for t in user-lark-cli playwright-cli node claude codex gbrain; do
+  for t in user-lark-cli playwright-cli agent-device adb posthog-cli node claude codex gbrain; do
     p="$(command -v "$t" 2>/dev/null)" || continue
     case "$p" in /*) ;; *) continue ;; esac
     d="$(dirname "$p")"

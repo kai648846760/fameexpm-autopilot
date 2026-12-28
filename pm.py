@@ -4,12 +4,13 @@ import argparse
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pm import clock, data, device, identity, kb, pool, queue, settings, update  # noqa: E402
+from pm import clock, data, device, identity, kb, pool, queue, review, settings, update  # noqa: E402
 from pm.lark import AuthError, Lark, LarkError, Uncertain  # noqa: E402
 from pm.store import Store  # noqa: E402
 from pm.talk import Refused, Talk  # noqa: E402
@@ -64,11 +65,72 @@ def cmd_status(a):
 
 
 def cmd_say(a):
-    print(ctx()[4].say(a.req, body(a), a.ask, a.option or [], a.title or ""))
+    print(ctx()[4].say(a.req, body(a), a.ask, a.option or [], a.title or "", replace=[k.upper() for k in a.replace or []],
+                         images=[(x.rpartition("=")[0] or os.path.splitext(os.path.basename(x))[0], x.rpartition("=")[2]) for x in a.image or []]))
 
 
 def cmd_send(a):
-    print(ctx()[4].send(a.req, body(a), a.chat, a.user, a.reply_to, a.quote, a.owner_said, a.check, a.comment))
+    print(ctx()[4].send(a.req, body(a), a.chat, a.user, a.reply_to, a.quote, a.owner_said, a.check, a.comment, [k.upper() for k in a.replace or []]))
+
+
+def cmd_close(a):
+    print(ctx()[4].close(a.req, a.ids, a.why.strip()))
+
+
+def cmd_refuse(a):
+    print(ctx()[4].refuse(a.req, a.kind, a.reply_to, a.at))
+
+
+def cmd_review(a):
+    import json
+    from pm.agents import Agents
+    if a.action in ("begin", "finish", "undo", "approve") and not a.id:
+        raise Refused(5, "写上是哪条，例如 review %s R1" % a.action)
+    cfg, st, lark, me, talk = ctx()
+    r = review.Review(cfg, st, talk, Agents(cfg), lark)
+    rid = (a.id or "").upper()
+    if a.action == "facts":
+        t, n = r.facts()
+        d = os.path.join(cfg["workspace"], "product_task", review.REQ)
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "facts-%s.md" % clock.now(cfg).strftime("%Y-%m-%d"))
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(t)
+        os.chmod(p, 0o600)                                  # 里面有原话
+        return print("材料在 %s（%d 字）\n%s" % (p, len(t), "　".join("%s %d" % x for x in n.items())))
+    if a.action == "list":
+        return print("\n".join("%s\t%s\t%s\t%s" % (k, v["day"], review.STATE[v["state"]], v["title"]) for k, v in r.all().items()) or "还没有建议")
+    if a.action == "submit":
+        with open(a.file or "", encoding="utf-8") as f:
+            try:
+                x = json.load(f)
+            except ValueError as e:
+                raise Refused(5, "不是合格的 JSON：%s" % e)
+        return print(r.submit(x))
+    if a.action == "approve":
+        return print(r.approve(rid, a.owner_said or ""))
+    if a.action == "finish" and not a.what:
+        raise Refused(5, "用 --what 写一句改了什么")
+    print(r.begin(rid) if a.action == "begin" else r.undo(rid) if a.action == "undo" else r.finish(rid, a.what))
+
+
+def cmd_board(a):
+    cfg, st, lark, me, talk = ctx()
+    if a.req not in (st.read("board").get("tasks") or {}):
+        raise Refused(5, "看板上没有 %s" % a.req)
+    if a.owner_said and not talk.owner_said(a.req, a.owner_said):
+        raise Refused(7, "12 小时内没找到他说过这句")
+    if a.action == "show":
+        return print("\n".join("%s：%s" % (k, "、".join(v) if isinstance(v, list) else v or "空") for k, v in talk.board.values(a.req).items()))
+    if a.action == "hours":
+        if a.mode not in ("all", "work") or not a.owner_said:
+            raise Refused(7, "改工作时段要写 --mode all 或 work，和产品的原话 --owner-said")
+        return print("改好了" if talk.board.set_hours(a.req, a.mode == "all") else "本来就是这样")
+    got = {k: v for k, v in (("研发", a.dev), ("测试", a.test), ("项管", a.pm)) if v}
+    if not got or not all(re.match(r"\d{15,22}(,\d{15,22})*$", v) for v in got.values()):
+        raise Refused(5, "--dev、--test、--pm 至少给一个，写用户 ID，几个人用逗号隔开")
+    done = talk.board.fill_people(a.req, got, bool(a.owner_said))
+    print("填好了：%s" % "、".join(done) if done else "都已经有人了，没动。要换人得有产品的话：--owner-said")
 
 
 def cmd_kb(a):
@@ -277,6 +339,8 @@ def main(argv=None):
     x.add_argument("--ask", action="store_true", help="要他拍板")
     x.add_argument("--option", action="append", help="选项，推荐的放第一个")
     x.add_argument("--title")
+    x.add_argument("--image", action="append", metavar="PRD 7.3.2=product_task/PR-01234/evidence/q1.png", help="「说明=路径」，贴在卡片下面，可以写几个，最多 5 张")
+    x.add_argument("--replace", action="append", metavar="Q8", help="这一条代替哪条旧的，旧的自动收掉；可以写几个")
     x = add("send", cmd_send, "以产品的名义发给同事", 2, True)
     x.add_argument("--chat")
     x.add_argument("--user")
@@ -285,6 +349,27 @@ def main(argv=None):
     x.add_argument("--quote", help="PRD 原文（至少 8 个字）：答案在里面写明了，核对得上就直接发")
     x.add_argument("--owner-said", help="产品让发的那句原话")
     x.add_argument("--check", action="store_true", help="只检查不发")
+    x.add_argument("--replace", action="append", metavar="D4", help="这一版代替哪份旧草稿，旧的自动收掉")
+    x = add("close", cmd_close, "收掉过时的选择题、草稿", 2)
+    x.add_argument("ids", nargs="+", help="编号，例如 Q8 D4")
+    x.add_argument("--why", required=True, help="为什么不用他定了，依据是什么")
+    x = add("refuse", cmd_refuse, "跟产品无关的问题：用固定的话拒绝", 2)
+    x.add_argument("--kind", required=True, choices=["internals", "offtopic", "private"], help="internals 问助理怎么搭的；offtopic 跟产品无关；private 要账号、数据、内部资料")
+    x.add_argument("--reply-to", required=True, help="回哪条消息")
+    x.add_argument("--at", required=True, help="问的人的用户 ID")
+    x = add("review", cmd_review, "每日复盘（复盘助理用）")
+    x.add_argument("action", choices=["facts", "submit", "list", "approve", "begin", "finish", "undo"])
+    x.add_argument("id", nargs="?", help="建议编号，例如 R1")
+    x.add_argument("--file", help="submit 的 JSON")
+    x.add_argument("--what", help="finish：改了什么，一句")
+    x.add_argument("--owner-said", help="approve：他同意的原话")
+    x = add("board", cmd_board, "看板：看这张卡片、填研发测试项管、改工作时段", 2)
+    x.add_argument("action", choices=["show", "people", "hours"])
+    x.add_argument("--dev", help="研发的用户 ID，逗号隔开")
+    x.add_argument("--test")
+    x.add_argument("--pm", help="项管")
+    x.add_argument("--mode", choices=["all", "work"], help="all 全天；work 工作时间")
+    x.add_argument("--owner-said", help="产品的原话")
     x = add("kb", cmd_kb, "查业务规则；写现行规则")
     x.add_argument("action", choices=["search", "where", "add-rule"])
     x.add_argument("words", nargs="*")

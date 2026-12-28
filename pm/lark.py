@@ -96,7 +96,7 @@ class Lark:
 
     def card(self, title, body, color="blue", note="", reply_to=None, key=None):
         """发卡片给使用者自己。reply_to = 接在哪条下面。"""
-        spec = {"title": title[:120], "template": color, "elements": [body] + ([{"tag": "note", "content": note}] if note else [])}
+        spec = {"title": title[:120], "template": color, "elements": (body if isinstance(body, list) else [body]) + ([{"tag": "note", "content": note}] if note else [])}
         js = json.dumps(spec, ensure_ascii=False)
         if reply_to:
             a = ["im", "reply", reply_to, "--content", "-", "--msg-type", "interactive"]

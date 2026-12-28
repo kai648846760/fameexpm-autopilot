@@ -14,8 +14,8 @@
 | 内容 | 位置 |
 | --- | --- |
 | 单个需求的笔记、截图、脚本、数据 | `product_task/<需求号>/`：`notes.md`、`evidence/`、`scripts/`、`data/` |
-| 需求池助理的笔记 | `product_task/POOL/` |
-| 助理程序 | `project/fameexpm-autopilot`（不要改它；有问题告诉产品） |
+| 需求池助理的笔记 | `product_task/POOL/`；复盘助理的在 `product_task/REVIEW/` |
+| 助理程序 | `project/fameexpm-autopilot`（不要改它；有问题告诉产品。只有复盘助理能改产品批准过的那几条） |
 
 正式的东西放飞书：PRD、验收文档、变更日志。本机的只是过程材料。根目录不放零散文件。
 删除、移动、覆盖之前先看清是什么；不是你建的先问。
@@ -32,7 +32,11 @@
 ## 4. 工具
 
 - 飞书只用 `user-lark-cli`，它用的是产品本人的账号，写出去的就是产品写的。先看 `user-lark-cli <模块> --help`，不猜参数。
-- 对人说话只用 `pm.py say` 和 `pm.py send`，回文档评论也用 `send`。写法严格按 `skills/FameexPM/reference/speaking.md`（i-have-adhd）。
+- 对人说话只用 `pm.py say`、`pm.py send` 和 `pm.py refuse`，回文档评论也用 `send`。写法严格按 `skills/FameexPM/reference/speaking.md`（i-have-adhd）。
+- 命令在 zsh 里跑，三种写法会报错：
+  - 不把整条命令存进变量：`P="python3 -I -B …/pm.py"; $P say` 会报找不到命令（127）。每次写全，或者用函数：`pm() { python3 -I -B project/fameexpm-autopilot/pm.py "$@"; }`。
+  - 带 `*` 的参数加引号：`grep --include='*.md'`。
+  - 文件可能还没有，先判断再读：`[ -f 文件 ] && cat 文件`。
 - 写入报「不确定」时，先读回来看，不直接重写。
 - 网页只用 `playwright-cli -s=<需求号> …`，用完立刻 `close`，不关别的会话。做法见 `skills/FameexPM/reference/web.md`。
 - App 只用 `agent-device`，设备用 `pm.py device take` 拿，用完 `device release`。做法见 `skills/FameexPM/reference/app.md`。

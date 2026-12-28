@@ -49,6 +49,9 @@ DEFAULTS = {
         "test": "https://www.dvmkgi.vip",
         "pre": "https://www.azmgb.com/zh-CN",
         "prod": "https://www.fameex.com",
+        "pre_cms": "",          # PRE 现货后台网址；仓库是公开的，网址和账号只写在 local.json
+        "pre_cms_note": "",     # 在后台建账号、收验证码的注意事项，也只写在 local.json
+        "pre_cms_account": "",  # 助理自己的后台登录名；密码在钥匙串 fameex-pre-cms，谷歌验证密钥在 fameex-pre-cms-ga
         "headed": False,        # True = 打开看得见的浏览器窗口
         "viewport": [1440, 900],
     },
@@ -75,6 +78,7 @@ DEFAULTS = {
         "hot_poll_sec": 20,     # 在等使用者回答、刚说过话的任务，多久读一次评论（自己写的评论飞书不推送，只能读）
         "sweep_per_round": 5,   # 其余的每轮轮流读几个
         "hot_minutes": 120,
+        "push_hours": 3,        # 设成全天的需求，几小时没动静就叫助理看一眼；0 = 不叫
     },
     # ---- 需求池里的状态怎么归
     "status": {
@@ -90,9 +94,18 @@ DEFAULTS = {
         "start_hour": 10, "end_hour": 19, "workdays": [0, 1, 2, 3, 4], "tz": "Asia/Dubai", "tz_offset": 4,
         "dm_max": 300, "group_max": 600, "draft_expire_hours": 48, "ai_rounds": 1,
     },
-    "say": {"max_per_hour": 8, "urgent": True},
+    "say": {"max_per_hour": 8, "urgent": True, "stuck_min": 5, "max_images": 5},     # stuck_min：同一步连着失败几分钟就加急提醒；max_images：一张卡片下面最多贴几张图
     # ---- 自动更新：只装打了版本号的；没装成会自动退回
     "update": {"auto": True, "hour": 5},
+    # ---- 每天复盘：工作日几点发；sop_doc = SOP 的飞书文档，批准的改动也同步过去，空 = 没有
+    "review": {"enabled": True, "at": "18:30", "sop_doc": ""},
+    # ---- 跟产品无关的问题，固定这样拒绝（{owner} 换成产品的名字）。auto = 不用先给产品看，直接发
+    "refuse": {
+        "auto": False,
+        "internals": "助理内部怎么搭的不对外说明。产品需求、规则、PRD 的问题直接问，我来答。",
+        "offtopic": "这个跟产品需求无关，我不处理。需求、规则、PRD 的问题可以直接问。",
+        "private": "账号、密码、用户数据和内部资料不在这里给。确实要用，请直接找 {owner} 本人，说明用途。",
+    },
     "review_days": [7, 30],     # 上线后第几天回看数据
 }
 

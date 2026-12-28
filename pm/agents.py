@@ -31,7 +31,7 @@ class Agents:
     def _run(self, *args, timeout=60):
         env = {k: v for k, v in os.environ.items() if k not in SCOPE}
         try:
-            p = subprocess.run([self.bin] + [str(a) for a in args], capture_output=True, text=True, timeout=timeout, env=env)
+            p = subprocess.run([self.bin] + [str(a).replace("\0", "") for a in args], capture_output=True, text=True, timeout=timeout, env=env)
         except FileNotFoundError:
             raise PaseoDown("找不到 Paseo（%s）" % self.bin)
         except subprocess.TimeoutExpired:

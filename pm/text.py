@@ -23,11 +23,26 @@ FLUFF_RE = re.compile(r"值得(?:注意|一提)的是|需要(?:说明|指出)的
 ITEM_RE = re.compile(r"^\s*(?:\d{1,2}[.、)）](?!\d)|[-•*]\s)")
 # 只有产品本人能下的结论：带了 PRD 原文也不直接发
 DECISION_RE = re.compile(r"验收(?:已)?通过|可以上线|同意上线|准予上线|不用验收|评审(?:已)?通过|同意(?:这个|该|本次)?变更|改需求|延期到|接受延期|本期不做|砍掉")
+URL_RE = re.compile(r"\[[^\]\n]*\]\([^)\s]+\)|https?://[^\s，。；、）)」*]+")
+IMG_RE = re.compile(r"!\[([^\]\n]*)\]\(<?([^)>\n]+)>?\)")
 PATH_RE = re.compile(r"/Users/\w+|/private/tmp|file://")
 
 
 def visible(t):
     return re.sub(r"\*\*|https?://\S+", "", LINK_RE.sub(r"\1", AT_RE.sub(r"@\1", t or "")))
+
+
+def bold(line):
+    """整行加粗，但避开链接：星号会粘进网址，点开就是坏的。"""
+    out, at = [], 0
+    for m in list(URL_RE.finditer(line)) + [None]:
+        s = line[at:m.start() if m else len(line)]
+        k = s.replace("**", "").strip()
+        out.append(s.replace("**", "").replace(k, "**%s**" % k, 1) if re.search(r"\w", k) else s.replace("**", ""))
+        if m:
+            out.append(m[0])
+            at = m.end()
+    return "".join(out)
 
 
 def ai_signed(t):

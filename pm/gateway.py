@@ -13,12 +13,14 @@ import time
 from queue import Empty, Queue
 
 from pm import clock, data, device, identity, pool, queue, settings
+from pm import text as T
 from pm.agents import BUSY, AgentError, Agents
 from pm.board import BATCH, BY_STATUS
 from pm.kb import KB
 from pm.lark import AuthError, Lark, LarkError
 from pm.prompt import render, rel
-from pm.route import HELP, Router
+from pm.review import REQ as REVIEW
+from pm.route import HELP, Router, review_task
 from pm.store import Store
 from pm.talk import Talk
 
@@ -28,6 +30,33 @@ EVENTS = "im.message.receive_v1,drive.notice.comment_add_v1,minutes.minute.gener
 BYPASS_RE = re.compile(r"user-lark-cli\b(?:\s+--?\S+(?:\s+\S+)?)*?\s+(?:im\s+(?:send|reply|card|card-json|urgent|forward|merge-forward|edit|delete|\+messages-\w+)|"
                        r"group\s+(?:post|topic|dissolve|remove-members)|(?:docs|drive)\s+\+?(?:comment-(?:add|reply)|add-(?:comment|reply)|reply-(?:add|update))\b|mail\s+(?:send|reply|reply-all|forward|send-draft)|"
                        r"task\s+comment\b|base\s+(?:update|add|delete-record))\b")
+# 只是提到、不会执行的文字，查之前先去掉：看帮助、搜索的关键词、写进笔记的内容。拿不准的一律留着照查
+HELP_RE = re.compile(BYPASS_RE.pattern + r"\s+(?:--help|-h)(?=\s*(?:$|[\n;|&)]|\d?>))")
+HEREDOC_RE = re.compile(r"^(?P<head>[^\n]*?)<<-?[ \t]*(?P<q>['\"]?)(?P<end>\w+)(?P=q)(?P<rest>[^\n]*)\n(?P<body>.*?)\n[ \t]*(?P=end)[ \t]*(?=\n|$)", re.S | re.M)
+SEARCH_RE = re.compile(r"(?:^|(?<=[\n;|&(]))\s*(?:[ef]?grep|rg)\b(?:'[^']*'|\"[^\"`$]*\"|[^'\"\n;|&])*")
+NOTE_RE = re.compile(r">\s*['\"]?[^\s'\";|&]+\.(?:md|txt|json|csv|html|xml)\b")
+RUNS_RE = re.compile(r"subprocess|popen|system|exec|spawn|\bpty\b|__import__|importlib|\.(?:sh|py|js|command)\b", re.I)
+
+
+def _heredoc(m):
+    head, rest, body = re.split(r"[;|&]", m["head"])[-1].strip(), m["rest"], m["body"]
+    if "|" in rest or not m["q"] and re.search(r"`|\$\(", body):       # 接着交给别的命令；没加引号的会先执行里面的 $(…)
+        return m[0]
+    note = re.match(r"cat\b", head) and NOTE_RE.search(head + rest)
+    code = re.match(r"(?:\S*/)?python3?\b", head) and not RUNS_RE.search(body)      # 只读写文件的小脚本，跑不了别的命令
+    return "%s<<%s\n%s" % (m["head"], rest, m["end"]) if note or code else m[0]
+
+
+def bypass(cmd):
+    """这条命令有没有绕过 pm.py 往外写。只看真会执行的部分。"""
+    s = HEREDOC_RE.sub(_heredoc, cmd)
+    s = SEARCH_RE.sub(lambda m: re.sub(r"'[^']*'|\"[^\"]*\"", "''", m[0]), s)
+    return bool(BYPASS_RE.search(HELP_RE.sub("", s)) or data.WRITE_RE.search(s))
+
+
+# 哪一步坏了，告诉使用者时怎么说
+STEPS = {"pump": "把消息送给助理这一步", "comments": "读任务评论这一步", "pool": "读需求池这一步", "groups": "找需求群这一步", "board": "更新看板这一步",
+         "reconcile": "补漏消息这一步", "wakes": "到点叫醒这一步", "urgents": "补发加急这一步", "audit": "检查绕过这一步", "飞书": "连飞书这一步"}
 # 需求池状态变到这里，agent 要做什么（对应 SKILL 里的阶段）
 STAGE_DO = {
     "待调研": "新需求：按第 1 步查重、找缺口，给产品一页小结和建议。",
@@ -62,6 +91,7 @@ class Gateway:
         self.ag = agents or Agents(self.cfg)
         self.inbox, self.proc, self.timers, self.reqs = Queue(), None, {}, {}
         self.connected, self.ready = 0.0, False
+        self.broken = {}                # 哪一步连着失败 → {"since", "n", "why", "told"}
 
     # ================================ 开工
     def start(self):
@@ -71,17 +101,40 @@ class Gateway:
         self.talk = Talk(self.cfg, self.lark, self.st, self.me, self.sig)
         self.router = Router(self.cfg, self.lark, self.st, self.me, self.talk, self.ag, lambda: self.reqs)
         self.pump = queue.Pump(self.cfg, self.st, self.ag, self.prompt_for, self.alert)
+        self.fix_done_at()
         self.scan_pool()
         self.timers["pool"] = time.time()
         self.ready = True
         log.info("使用者 %s，在跟 %d 个需求", self.me["name"], len(self.reqs))
 
-    def alert(self, title, body, color="orange"):
+    def alert(self, title, body, color="orange", urgent=False):
+        """urgent = 要使用者动手才能往下走的；只是告诉一声的不加急。"""
         try:
-            self.talk.card(title, body, color)
+            self.talk.card(title, body, color, urgent=urgent)
         except LarkError as e:
             log.warning("提醒没发出去：%s（%s）", title, e)
             notify_mac(title, body[:200])
+
+    def step(self, name, err=None, now=None):
+        """一步做成了 / 没做成。连着没做成满 say.stuck_min 分钟就加急告诉使用者，同一次故障只说一次，好了再说一声。"""
+        now, mins = now or time.time(), self.cfg["say"]["stuck_min"]
+        if err is None:
+            b = self.broken.pop(name, None)
+            if b and b["told"] and not any(x["told"] for x in self.broken.values()):
+                self.alert("恢复了", "**%s又正常了**\n坏了大约 %d 分钟，攒下的会接着处理，你不用做什么。" % (STEPS.get(name, "后台任务 %s " % name), (now - b["since"]) / 60), "green")
+            return
+        b = self.broken.setdefault(name, {"since": now, "n": 0, "why": "", "told": False})
+        b.update(n=b["n"] + 1, why=re.sub(r"\s+", " ", T.PATH_RE.sub("", str(err)))[:160] or type(err).__name__)
+        if b["told"] or b["n"] < 2 or now - b["since"] < mins * 60:
+            return
+        key = lambda x: re.sub(r"\d+", "", x["why"])[-60:]       # noqa: E731
+        same = any(x["told"] and key(x) == key(b) for x in self.broken.values())      # 同一个原因的已经说过了，比如断网
+        b["told"] = True
+        if same:
+            return
+        q = sum(m["state"] == "queued" for m in self.st.read("queue").values())
+        self.alert("助理卡住了", "**%s从 %s 起一直失败**\n已经试了 %d 次，还在自动重试。\n排队没送到的消息 %d 条，都留着，没有丢。\n原因：%s\n下一步：先看网络和 Paseo 是不是开着；都正常就在电脑上让 Claude 查网关日志。" % (
+            STEPS.get(name, "后台任务 %s " % name), clock.fmt(self.cfg, b["since"]), b["n"], q, b["why"]), "red", urgent=True)
 
     def prompt_for(self, req):
         ws = self.cfg["workspace"]
@@ -89,6 +142,8 @@ class Gateway:
                     SKILL=rel(settings.REPO / "skills/FameexPM", ws), START=self.cfg["outreach"]["start_hour"], END=self.cfg["outreach"]["end_hour"])
         if req == "POOL":
             return "需求池助理", render("pool_agent.md", **base)
+        if req == REVIEW:
+            return "每日复盘", render("review_agent.md", SOP_DOC=self.cfg["review"]["sop_doc"] or "没有配，不用同步", REPO=rel(settings.REPO, ws), **base)
         r = self.reqs.get(req) or pool.one(self.lark, self.cfg, req) or {"name": "", "status": "", "doc": ""}
         chats = [c for c, v in self.st.read("chats").items() if req in v.get("reqs", []) and v.get("type") == "group"]
         return "%s %s" % (req, r["name"][:40]), render(
@@ -124,12 +179,23 @@ class Gateway:
                 self.stage_change(r, x, was)
         with self.st.edit("pool") as d:
             for r, x in now.items():
-                keep = {k: v for k, v in (d.get(r) or {}).items() if k == "done_at"}
-                if pool.phase(self.cfg, x["status"]) == "done" and not first:
-                    keep.setdefault("done_at", time.time())
+                was = d.get(r) or {}
+                keep = {k: v for k, v in was.items() if k == "done_at"}
+                if pool.phase(self.cfg, x["status"]) == "done" and was and pool.phase(self.cfg, was["status"]) != "done":
+                    keep.setdefault("done_at", time.time())         # 亲眼看到它上线才记；第一次见就已经上线的是老需求
                 elif pool.phase(self.cfg, x["status"]) != "done":
                     keep = {}
                 d[r] = dict(x, **keep)
+
+    def fix_done_at(self):
+        """旧版在装好后的第二次扫描，把早就上线的都记成刚上线，看板被老需求占满。去掉那一批的时间，看板会自己收进已完成。"""
+        t0 = self.st.read("identity").get("welcomed")
+        bad = [r for r, x in self.st.read("pool").items() if t0 and 0 <= x.get("done_at", 0) - t0 < 2 * self.cfg["poll"]["pool_sec"]]
+        if bad:
+            with self.st.edit("pool") as d:
+                for r in bad:
+                    d[r].pop("done_at", None)
+            log.info("去掉 %d 个老需求记错的上线时间", len(bad))
 
     def _just_done(self, r, x, old):
         """刚上线的接着跟，跟到最后一次回看。安装前就上线了的不算。"""
@@ -141,6 +207,7 @@ class Gateway:
 
     def stage_change(self, r, x, was):
         s = x["status"]
+        self.st.log("stages", {"req": r, "was": was, "now": s})
         if was is None and pool.phase(self.cfg, s) == "backlog":        # 新进池子的先由需求池助理看，不单独开 agent
             return queue.put(self.st, "POOL", "stage", "需求池新来一条，负责人是产品本人：%s %s\n来源：%s　优先级：%s\n描述：%s\n%s" % (
                 r, x["name"], x["source"] or "没填", x["priority"] or "没填", x["desc"] or "没写", STAGE_DO["待调研"]), key="%s|new" % r)
@@ -167,7 +234,7 @@ class Gateway:
 
     # ================================ 看板、群
     def sync_board(self):
-        if not self.cfg["board"]["enabled"] or not self.reqs:
+        if not self.cfg["board"]["enabled"] or not (self.reqs or self.st.read("board").get("tasks")):    # 最后一个跟完了也要收进已完成
             return
         try:
             proj = pool.projects(self.lark, self.cfg, self.reqs)
@@ -182,8 +249,8 @@ class Gateway:
         for r in old:                               # 看板上有、不跟了的：回看完、取消的收进已完成，挂起的放一边
             last, x = old[r].get("last") or {}, seen.get(r)
             if r not in reqs and last.get("group") != "已完成" and x and (pool.phase(self.cfg, x["status"]) == "done" or x["status"] == "已挂起"):
-                reqs[r] = {"req": r, "name": last.get("title", r).replace(r, "", 1).strip(), "status": x["status"], "doc": x["doc"], "priority": last.get("优先级")}
-                proj.setdefault(r, {"online": last.get("due"), "who": last.get("谁在做"), "risk": last.get("风险")})
+                reqs[r] = {"req": r, "name": last.get("title", r).replace(r, "", 1).strip(), "status": x["status"], "doc": x["doc"], "priority": old[r].get("prio")}
+                proj.setdefault(r, {"online": last.get("due"), "risk": old[r].get("risk")})
                 if x["status"] != "已挂起":
                     ended.add(r)
         n = self.talk.board.sync(reqs, proj, {r: self.talk.wait_text(r) for r in self.talk.waiting_reqs()}, self.ai_states(), ended)
@@ -213,6 +280,29 @@ class Gateway:
                 self.router.comment(r, c)
             if top:
                 self.talk.board.mark_seen(r, top)
+
+    def poll_hours(self):
+        """他在看板上改了工作时段。"""
+        for r, all_day in self.talk.board.hours_changed():
+            log.info("%s 工作时段改成%s", r, "全天" if all_day else "工作时间")
+            self.router.hours_changed(r, all_day)
+
+    def push(self, now=None):
+        """设成全天的需求，隔几小时没动静就叫醒它的助理看一眼。在等产品定的、停着的、已经上线的不叫。"""
+        now, gap = now or time.time(), self.cfg["board"]["push_hours"] * 3600
+        full = [r for r in self.st.read("hours") if r in self.reqs and pool.phase(self.cfg, self.reqs[r]["status"]) == "active"]
+        if not full or not gap:
+            return
+        off = self.talk.waiting_reqs() | set(self.st.read("pause").get("reqs") or []) | {m["req"] for m in self.st.read("queue").values()}
+        last = dict(self.st.read("hours"))
+        for n in ("owner", "said", "outbox"):
+            for x in self.st.tail(n, now - gap):
+                last[x["req"]] = max(last.get(x["req"], 0), x["ts"])
+        for r in full:
+            if r not in off and now - max(last[r], self.st.read("pushes").get(r, 0)) >= gap:
+                with self.st.edit("pushes") as d:
+                    d[r] = now
+                queue.put(self.st, r, "wake", "全天推进，例行看一眼：笔记里的下一步、需求群、没回的人，有没有能往下推的。有就推一步；没有就停下，不用汇报。")
 
     def find_groups(self):
         """按需求号搜使用者在的群。一个群可以对应几个需求（群名里写了几个号）。"""
@@ -328,7 +418,7 @@ class Gateway:
         seen = self.st.read("audit")
         for r, a in live.items():
             try:
-                bad = [(i, c) for i, c in self.ag.commands(a["id"]) if i and i not in seen and (BYPASS_RE.search(c) or data.WRITE_RE.search(c))]
+                bad = [(i, c) for i, c in self.ag.commands(a["id"]) if i and i not in seen and bypass(c)]
             except AgentError:
                 continue
             if bad:
@@ -337,7 +427,7 @@ class Gateway:
                 with self.st.edit("pause") as p:
                     p["reqs"] = sorted(set(p.get("reqs") or []) | {r})
                 self.router._quiet(self.ag.stop, a["id"])
-                self.alert("%s 停下了：绕过检查直接往外写" % r, "**先看看这条命令做了什么**\n%s\n没问题就发 `#继续 %s`。" % (bad[0][1][:300], r), "red")
+                self.alert("%s 停下了：绕过检查直接往外写" % r, "**先看看这条命令做了什么**\n%s\n没问题就发 `#继续 %s`。" % (bad[0][1][:300], r), "red", urgent=True)
 
     def tidy(self):
         """不再跟的（回看做完了、退回积压了），空闲着的 agent 归档。"""
@@ -345,7 +435,7 @@ class Gateway:
             live = self.ag.all()
         except AgentError:
             return
-        busy = {m["req"] for m in self.st.read("queue").values()} | self.talk.waiting_reqs() | set(self.reqs) | {"POOL"}
+        busy = {m["req"] for m in self.st.read("queue").values()} | self.talk.waiting_reqs() | set(self.reqs) | {"POOL", REVIEW}
         for r, a in live.items():
             if r not in busy and a["status"] not in BUSY:
                 self.router._quiet(self.ag.archive, a["id"])
@@ -378,6 +468,17 @@ class Gateway:
         if self.talk.waiting_reqs():
             self.talk.card("今天等你定的", self.router.status(), "orange")
 
+    def daily_review(self):
+        """工作日下班前复盘一次。那会儿没开机的，当天晚点补；隔天的并进下一次。"""
+        n, c = clock.now(self.cfg), self.cfg["review"]
+        day = n.strftime("%Y-%m-%d")
+        if not c["enabled"] or n.weekday() not in self.cfg["outreach"]["workdays"] or n.strftime("%H:%M") < c["at"] or self.st.read("health").get("review") == day:
+            return
+        with self.st.edit("health") as h:
+            h["review"] = day
+        if day not in (self.st.read("reviews").get("days") or {}):      # 今天已经手动复盘过的不再来一次
+            queue.put(self.st, REVIEW, "stage", review_task(), key="review|" + day)
+
     def self_update(self):
         """每天到点后看一次有没有新版本。另起一个进程做：更新要重启这里。"""
         n, day = clock.now(self.cfg), clock.now(self.cfg).strftime("%Y-%m-%d")
@@ -408,6 +509,10 @@ class Gateway:
             raise
         except Exception as e:  # noqa: BLE001
             log.exception("%s 出错：%s", name, e)
+            self.step(name, e, now)
+        else:
+            if name in self.broken:
+                self.step(name, None, now)
         if time.time() - t > 15:
             log.info("%s 用了 %.0f 秒", name, time.time() - t)
 
@@ -422,6 +527,8 @@ class Gateway:
         self.every("wakes", 20, self.wakes, now)
         self.every("urgents", 60, self.talk.flush_urgents, now)
         self.every("comments", c["board"]["hot_poll_sec"], self.poll_comments, now)
+        self.every("hours", 60, self.poll_hours, now)
+        self.every("push", 600, self.push, now)
         self.every("pool", c["poll"]["pool_sec"], self.scan_pool, now)
         self.every("groups", c["poll"]["groups_sec"], self.find_groups, now)
         self.every("board", c["board"]["sync_sec"], self.sync_board, now)
@@ -430,6 +537,7 @@ class Gateway:
         self.every("expire", 3600, self.talk.expire, now)
         self.every("update", 600, self.self_update, now)
         self.every("morning", 300, self.morning, now)
+        self.every("review", 60, self.daily_review, now)
         self.every("devices", 300, self.devices, now)
         self.every("tidy", 3600, self.tidy, now)
         self.every("warm", c["knowledge"]["cache_hours"] * 3600, self.warm, now)
@@ -456,6 +564,8 @@ class Gateway:
                 except Empty:
                     pass
                 self.tick()
+                if "飞书" in self.broken:
+                    self.step("飞书")
             except AuthError as e:                          # Send me 也发不出去，只能在电脑上弹
                 log.error("登录失效：%s", e)
                 if time.time() - told > 3600:
@@ -464,6 +574,13 @@ class Gateway:
                 time.sleep(20)
             except LarkError as e:
                 log.error("飞书读不到：%s", e)
+                if self.ready:
+                    self.step("飞书", e)
+                else:                                       # 还没开工，发不了卡片
+                    b = self.broken.setdefault("飞书", {"since": time.time(), "n": 0, "why": "", "told": False})
+                    if not b["told"] and time.time() - b["since"] >= self.cfg["say"]["stuck_min"] * 60:
+                        b["told"] = True
+                        notify_mac("助理一直连不上飞书", "还没开工，在自动重试。先看网络。原因：%s" % str(e)[:120])
                 time.sleep(20)
 
     def close(self):

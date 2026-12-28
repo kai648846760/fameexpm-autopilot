@@ -49,7 +49,8 @@ def one(lark, cfg, req):
     return parse(rows[0]) if rows else None
 
 
-WHO = (("服务端成员", "后端"), ("web端成员", "Web"), ("APP端成员", "App"), ("测试执行人", "测试"), ("项目经理", "项管"))
+# 看板字段 ← 项目管理表的列，前一组空着才看后一组
+WHO = {"研发": (("服务端成员", "web端成员", "APP端成员"), ("各端Owner",)), "测试": (("测试执行人",),), "项管": (("项目经理",),)}
 
 
 def projects(lark, cfg, reqs):
@@ -58,10 +59,9 @@ def projects(lark, cfg, reqs):
         return {}
     p = cfg["places"]
     rows = lark.rows(p["base"], p["project_table"], " || ".join("项目ID is %s" % r for r in sorted(reqs)),
-                     ["项目ID", "上线时间", "风险项"] + [k for k, _ in WHO])
-    names = lambda v: "、".join(x["name"] for x in v or [])       # noqa: E731
-    return {r["项目ID"]: {"online": (r.get("上线时间") or "")[:10], "risk": _one(r.get("风险项")),
-                        "who": "；".join("%s %s" % (n, names(r[k])) for k, n in WHO if r.get(k))} for r in rows}
+                     ["项目ID", "上线时间", "风险项"] + [c for gs in WHO.values() for g in gs for c in g])
+    ids = lambda r, gs: next((x for x in (",".join(dict.fromkeys(str(p["id"]) for c in g for p in r.get(c) or [])) for g in gs) if x), "")      # noqa: E731
+    return {r["项目ID"]: {"online": (r.get("上线时间") or "")[:10], "risk": _one(r.get("风险项")), **{k: ids(r, gs) for k, gs in WHO.items()}} for r in rows}
 
 
 def phase(cfg, status):

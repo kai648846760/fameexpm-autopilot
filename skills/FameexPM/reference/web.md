@@ -28,9 +28,31 @@ playwright-cli -s=$S state-save product_task/.auth/pre.json      # 存
 playwright-cli -s=$S state-load product_task/.auth/pre.json      # 用，load 完 reload
 ```
 
+- PRE 现货后台不用要账号，看下面「PRE 现货后台」。
 - 没有账号就问产品要，或请产品自己登录：加 `--headed` 打开，等产品登完再存。
 - 要验证码、滑块时请产品来，不绕过。`product_task/.auth/` 里的文件不外传、不贴进文档。
 - 生产环境只看不写：不下单、不提币、不改设置。
+
+- 登录连错 2 次就停，先查原因（看接口返回、问清账号格式），不请产品反复点、反复给验证码。
+
+## PRE 现货后台
+
+所有需求共用助理自己的一个账号，不用产品登录、也不用找他要验证码：
+
+```bash
+C="project/fameexpm-autopilot/skills/FameexPM/scripts/pre_cms.py"
+python3 -I -B $C check                                   # 登录有没有效，失效了自动重新登录
+python3 -I -B $C get /coin-gift/list --method GET        # 查数据：走接口
+python3 -I -B $C state PR-01234                          # 要截图才用：印出登录状态文件，给 playwright-cli state-load
+```
+
+1. **只查不改**。这个账号的角色带写权限，脚本会拦下像写操作的接口；不要换别的办法去调。
+2. **查数据一律走接口**，不在页面上操作。只有要截图时才打开页面：`open` 后台网址 → `state-load` → 进到那一页 → `screenshot` → `close`，再删掉那份登录状态文件。页面上只翻页、搜索、打开详情，不点审核、保存、删除。
+3. 截图里有真实用户的姓名、手机号、邮箱、资产的，先遮掉再用。
+4. 登录连错 2 次脚本会停，错多了会锁 24 小时。先查原因，查清了再加 `--reset`；查不清告诉产品卡在哪一步。
+5. 页面上没有某个按钮，多半是账号没有那个权限：告诉产品缺哪个，不强行显示。
+6. 在后台建账号要产品点头。怎么收验证码、手机号怎么填，看 `python3 -I -B project/fameexpm-autopilot/pm.py config get web.pre_cms_note`。
+7. 密码和谷歌验证密钥只在钥匙串里，不写进文档、笔记和消息。
 
 ## 截图
 

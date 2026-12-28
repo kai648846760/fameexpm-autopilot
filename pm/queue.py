@@ -13,6 +13,7 @@ def token(*parts):
 
 def put(st, req, kind, text, key=None, reply_to=None):
     """kind：owner（使用者说的，必须回）/ colleague / stage / wake。同一个 key 只进一次。"""
+    text = text.replace("\0", "")                          # 带空字符的命令行跑不起来
     t = token(req, kind, key or text, "" if key else time.time())
     with st.edit("queue") as q:
         if t not in q:
@@ -55,7 +56,7 @@ class Pump:
                 h["paseo_down"] = now
             elif why and now - h["paseo_down"] > 120 and not h.get("paseo_told"):
                 h["paseo_told"] = True
-                self.alert("连不上 Paseo", "消息都留着，恢复以后自动接着做。\n几分钟还没好，请重启一下 Paseo。\n原因：%s" % why)
+                self.alert("连不上 Paseo", "消息都留着，恢复以后自动接着做。\n几分钟还没好，请重启一下 Paseo。\n原因：%s" % why, urgent=True)
             elif not why and h.get("paseo_down"):
                 if h.pop("paseo_told", None):
                     self.alert("Paseo 恢复了", "攒下的消息正在接着处理，不用管。", "green")
@@ -72,7 +73,7 @@ class Pump:
 
     def _send(self, t, m, live, now):
         r, d = m["req"], self.cfg["deliver"]
-        body = "%s\n\n（网关消息编号 %s：处理过同一编号的就忽略。）" % (m["text"], t)
+        body = "%s\n\n（网关消息编号 %s：处理过同一编号的就忽略。）" % (m["text"].replace("\0", ""), t)
         try:
             a = live.get(r)
             if not a:
@@ -92,13 +93,13 @@ class Pump:
                             raise AgentError("发了两次都没在它的时间线里看到")
             self._set(t, state="sent", sent=now, aid=aid)
             return True
-        except AgentError as e:
+        except (AgentError, ValueError, OSError) as e:      # 一条送不出去只算它自己的，不能把后面的都卡住
             n = m["tries"] + 1
             back = d["backoff_sec"][min(n - 1, len(d["backoff_sec"]) - 1)]
             self._set(t, tries=n, next=now + back, err=str(e)[:300])
             if now - m["at"] > d["give_up_hours"] * 3600:
                 self._drop(t)
-                self.alert("%s 有一条没送到" % r, "试了 %d 次，不再试了。\n原因：%s\n原文：%s" % (n, str(e)[:200], m["text"][:200]), "red")
+                self.alert("%s 有一条没送到" % r, "试了 %d 次，不再试了。\n原因：%s\n原文：%s" % (n, str(e)[:200], m["text"][:200]), "red", urgent=True)
             elif n == 2 and m["kind"] == "owner":
                 self.alert("%s 还没送到，在重试" % r, "不用重发。\n原因：%s" % str(e)[:200], "orange")
             return False
@@ -120,13 +121,13 @@ class Pump:
             n = m.get("retries", 0) + 1
             if n > 3:
                 self._drop(t)
-                return self.alert("%s 处理中断" % m["req"], "模型接口一直报错，重发 3 次还不行。\n原文：%s" % m["text"][:200], "red")
+                return self.alert("%s 处理中断" % m["req"], "模型接口一直报错，重发 3 次还不行。\n原文：%s" % m["text"][:200], "red", urgent=True)
             return self._set(t, state="queued", retries=n, next=now + (120, 300, 600)[n - 1])
         if m["kind"] != "owner" or self.answered(m["req"], m["sent"]):
             return self._drop(t)
         if idle > d["alert_min"] * 60:
             self._drop(t)
-            return self.alert("%s 处理完了但没回你" % m["req"], "你说的：%s\n引用这张卡片再说一次就行。" % m["text"][-300:], "orange")
+            return self.alert("%s 处理完了但没回你" % m["req"], "你说的：%s\n引用这张卡片再说一次就行。" % m["text"][-300:], "orange", urgent=True)
         if idle > d["nudge_min"] * 60 and not m.get("nudged"):
             try:
                 self.ag.send(a["id"], "上面编号 %s 那条是产品本人说的，还没看到你用 `pm.py say` 回。现在回一句：做了什么、结果是什么。" % t)

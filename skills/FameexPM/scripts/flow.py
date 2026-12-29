@@ -8,19 +8,22 @@
 """
 import argparse, heapq, html, json, math, pathlib, sys
 
-ROLE = {  # 头色、泳道底、节点底、节点框
-    "front": ("#117c72", "#f5f7fa", "#f3f8ff", "#77aaf3"),
-    "back": ("#117c72", "#f4fcfa", "#eafaf6", "#15a78f"),
-    "admin": ("#763fe6", "#faf7ff", "#f5efff", "#8860e9"),
-    "other": ("#667085", "#fafafa", "#ffffff", "#98a2b3"),
+ROLE = {  # 头色、泳道底、节点底、节点框、图例里的名字
+    "front": ("#1f5fd6", "#f5f7fb", "#f3f8ff", "#77aaf3", "前台"),
+    "back": ("#117f72", "#f3fcf8", "#eafaf6", "#15a78f", "后端处理"),
+    "admin": ("#743fe3", "#faf7ff", "#f6f0ff", "#9a78e8", "管理后台"),
+    "other": ("#667085", "#fafafa", "#f7f8fa", "#98a2b3", "外部"),
 }
-JUDGE, ERROR = ("#fff8df", "#e1a51b"), ("#fff1f0", "#d96e74")
-INK, GREY, LINE, RULE, STAGE = "#263449", "#8f959e", "#344054", "#d8e0e8", "#596579"
-KINDS = ("step", "judge", "error", "sub", "start", "end")
-WIDTH = {"step": 380, "sub": 380, "judge": 420, "error": 280, "start": 300, "end": 340}
+INK, SUB, RULE = "#1f2329", "#4e5969", "#bbbfc4"
+JUDGE, ERROR, PLAIN = ("#fff8df", "#e3a008"), ("#fff2f1", "#ef7272"), ("#ffffff", INK)
+KINDS = ("step", "judge", "error", "note", "sub", "start", "end")
+BIG, SMALL = 18, 15  # 节点第一行、下面几行的字号
+WIDTH = {"step": (280, 400), "start": (280, 400), "sub": (280, 400), "note": (280, 400), "error": (240, 360)}
 SIDES = {"top": (0.5, 0, 1), "right": (1, 0.5, 2), "bottom": (0.5, 1, 3), "left": (0, 0.5, 4)}
 OUT = {"top": (0, -1), "right": (1, 0), "bottom": (0, 1), "left": (-1, 0)}
-ROW_GAP, COL_GAP, PAD, STRIP, HEAD = 60, 72, 48, 52, 40
+ROW_GAP, COL_GAP, PAD = 60, 64, 40
+BAR, TOP, HEAD, STAGE_W = 60, 80, 56, 100  # 标题条高、表头位置、表头高、阶段列宽
+ABOVE, BELOW = 48, 40  # 阶段横线到下一个节点、上一个节点到横线
 
 
 def text_w(s, size):
@@ -41,46 +44,61 @@ def wrap(s, size, width):
 
 
 def lines_of(n):
-    inner = n["w"] * 0.62 if n["kind"] == "judge" else n["w"] - (72 if n["kind"] in ("start", "end") else 32)
-    out = [(t, 16, INK) for t in wrap(n["text"], 16, inner)]
+    """节点里的每一行：(文字, 字号, 颜色, 加粗)。"""
+    if n["kind"] == "note":
+        return [(t, SMALL, INK, False) for t in wrap("\n".join(filter(None, ["注⚠️：" + n["text"], n.get("note")])), SMALL, n["w"] - 40)]
+    inner = n["w"] * (0.72 if not n.get("note") else 0.6) if n["kind"] == "judge" else n["w"] - 40
+    out = [(t, BIG, INK, True) for t in wrap(n["text"], BIG, inner)]
     if n.get("note"):
-        out += [(t, 14, GREY) for t in wrap(n["note"], 14, inner)]
+        out += [(t, SMALL, SUB, False) for t in wrap(n["note"], SMALL, inner)]
     return out
 
 
 def size(n):
-    n["w"] = n.get("width") or WIDTH[n["kind"]]
-    need = sum(s * 1.5 for _, s, _ in lines_of(n))
+    if n["kind"] == "end":
+        n["w"], n["h"] = 220, 60
+        return
+    first = SMALL if n["kind"] == "note" else BIG
+    lead = "注⚠️：" if n["kind"] == "note" else ""
+    natural = max([text_w(t, first) for t in (lead + n["text"]).split("\n")] + [text_w(t, SMALL) for t in n.get("note", "").split("\n")])
     if n["kind"] == "judge":
-        n["h"] = max(110, math.ceil(need / 0.4))
-    else:
-        n["h"] = max(58, math.ceil(need + 24))
+        n["w"] = n.get("width") or 360
+        need = sum(s * 1.4 for _, s, _, _ in lines_of(n))
+        n["h"] = max(120, math.ceil(need / 0.42))
+        return
+    low, high = WIDTH[n["kind"]]
+    n["w"] = n.get("width") or min(high, max(low, math.ceil((natural + 48) / 10) * 10))
+    n["h"] = max(72, math.ceil(sum(s * 1.4 for _, s, _, _ in lines_of(n)) + 36))
 
 
 def check(spec):
     bad, seen = [], {}
-    blocks = [spec] + spec.get("subflows", [])
-    for b in blocks:
-        lanes = {l["id"] for l in b.get("lanes", [])} or {None}
-        for st in b["stages"]:
-            for row in st["rows"]:
-                spots = set()
-                for n in row:
-                    n.setdefault("kind", "step")
-                    n.setdefault("col", 0)
-                    if n["id"] in seen:
-                        bad.append(f"节点编号重复：{n['id']}")
-                    seen[n["id"]] = n
-                    if n["kind"] not in KINDS:
-                        bad.append(f"{n['id']}：kind 只能是 {'、'.join(KINDS)}")
-                    if n.get("lane") not in lanes:
-                        bad.append(f"{n['id']}：泳道 {n.get('lane')} 不存在")
-                    if (n.get("lane"), n["col"]) in spots:
-                        bad.append(f"{n['id']}：同一行同一列已经有节点")
-                    spots.add((n.get("lane"), n["col"]))
-        for l in b.get("lanes", []):
-            if l["role"] not in ROLE:
-                bad.append(f"泳道 {l['id']}：role 只能是 {'、'.join(ROLE)}")
+    if spec.get("subflows"):
+        bad.append("子流程不画在主图右边：主图留一个 sub 框写「展开见下方图 ②」，子流程另写一份 JSON、另放一张画板")
+    if not spec.get("lanes"):
+        return bad + ["没有泳道（lanes）"], seen
+    if not all(st.get("name") for st in spec["stages"]):
+        bad.append("每个阶段都要有名字（name），它写在最左边的「阶段」列")
+    lanes = {l["id"] for l in spec["lanes"]}
+    for st in spec["stages"]:
+        for row in st["rows"]:
+            spots = set()
+            for n in row:
+                n.setdefault("kind", "step")
+                n.setdefault("col", 0)
+                if n["id"] in seen:
+                    bad.append(f"节点编号重复：{n['id']}")
+                seen[n["id"]] = n
+                if n["kind"] not in KINDS:
+                    bad.append(f"{n['id']}：kind 只能是 {'、'.join(KINDS)}")
+                if n.get("lane") not in lanes:
+                    bad.append(f"{n['id']}：泳道 {n.get('lane')} 不存在")
+                if (n.get("lane"), n["col"]) in spots:
+                    bad.append(f"{n['id']}：同一行同一列已经有节点")
+                spots.add((n.get("lane"), n["col"]))
+    for l in spec["lanes"]:
+        if l["role"] not in ROLE:
+            bad.append(f"泳道 {l['id']}：role 只能是 {'、'.join(ROLE)}")
     outs, ins = {}, {}
     for e in spec["links"]:
         for k in ("from", "to"):
@@ -90,6 +108,10 @@ def check(spec):
         ins.setdefault(e["to"], []).append(e)
     for i, n in seen.items():
         o = outs.get(i, [])
+        if n["kind"] == "note":
+            if o or i in ins:
+                bad.append(f"{i}：补充说明不连线，放在它说明的那一步旁边")
+            continue
         if n["kind"] == "judge":
             if len(o) < 2:
                 bad.append(f"{i}：判断至少要有两条线，现在 {len(o)} 条")
@@ -100,66 +122,82 @@ def check(spec):
         if n["kind"] == "error" and not n.get("note"):
             bad.append(f"{i}：异常要用 note 写清怎么处理、用户接着能做什么")
         if n["kind"] in ("step", "sub", "start") and not o:
-            bad.append(f"{i}：走到这里断了，没有下一步")
+            bad.append(f"{i}：走到这里断了，没有下一步。正常走完的都连到「结束」")
+        if n["kind"] == "end" and (n["text"] != "结束" or n.get("note")):
+            bad.append(f"{i}：结束只写「结束」两个字，用户最后看到什么写在它前面那一步")
         if n["kind"] != "start" and i not in ins:
             bad.append(f"{i}：没有线走到这里")
-    if not any(n["kind"] == "end" for n in seen.values()):
-        bad.append("没有结束节点")
+    ends = [i for i, n in seen.items() if n["kind"] == "end"]
+    if len(ends) != 1:
+        bad.append(f"一张图只放一个「结束」，各支都连过去，现在有 {len(ends)} 个")
     return bad, seen
 
 
-def layout(block, x0, y0, shapes, blocked, bands):
-    """排一块（主图或一个子流程），返回右边和底边。"""
-    lanes = block.get("lanes") or [{"id": None, "name": block["title"], "role": block.get("role", "back")}]
-    rows = [r for st in block["stages"] for r in st["rows"]]
-    x = x0
+def layout(spec, shapes, bands):
+    """排泳道、阶段和节点，返回右边和底边。"""
+    lanes, stages = spec["lanes"], spec["stages"]
+    rows = [r for st in stages for r in st["rows"]]
+    x = STAGE_W
     for l in lanes:
         cols = {}
-        for n in (n for r in rows for n in r if n.get("lane") == l["id"]):
+        mine = [n for r in rows for n in r if n["lane"] == l["id"]]
+        for n in mine:
             size(n)
             n["role"] = l["role"]
             cols[n["col"]] = max(cols.get(n["col"], 0), n["w"])
-        l["x"], cx = x, x + PAD
-        bands["x"].append((x, cx))
+        inner = sum(cols.values()) + COL_GAP * max(0, len(cols) - 1)
+        l["x"], l["w"] = x, max(inner + PAD * 2, text_w(l["name"], 20) + 60, 280)
+        cx = x + (l["w"] - inner) / 2
+        left = x
         for c in sorted(cols):
-            for n in (n for r in rows for n in r if n.get("lane") == l["id"] and n["col"] == c):
-                n["x"] = cx + (cols[c] - n["w"]) / 2
-            cx += cols[c]
-            bands["x"].append((cx, cx + COL_GAP))
+            bands["x"].append((left, cx))
+            for n in mine:
+                if n["col"] == c:
+                    n["x"] = cx + (cols[c] - n["w"]) / 2
+            left = cx = cx + cols[c]
             cx += COL_GAP
-        if cols:
-            cx -= COL_GAP
-            bands["x"].pop()
-        else:
-            cx += 240
-        bands["x"].append((cx, cx + PAD))
-        l["w"] = max(cx + PAD - x, text_w(l["name"], 18) + 40)
+        bands["x"].append((left, x + l["w"]))
         x += l["w"]
-    y, marks = y0 + HEAD, []
-    named = any(st.get("name") for st in block["stages"])
-    for k, st in enumerate(block["stages"], 1):
-        if named:
-            marks.append((y, f"{k:02d}　{st['name']}"))
-            blocked.append((x0 + 8, y + 10, x0 + 32 + text_w(marks[-1][1], 16), y + 38))
-            y += STRIP
-        bands["y"].append((y - (12 if named else 0), y + (24 if named else ROW_GAP / 2)))
-        y += 24 if named else ROW_GAP / 2
-        for r in st["rows"]:
+    y, marks = TOP + HEAD, []
+    for k, st in enumerate(stages, 1):
+        name = wrap(st["name"], 16, STAGE_W - 16)
+        rows_h = sum(max(n["h"] for n in r) for r in st["rows"]) + ROW_GAP * (len(st["rows"]) - 1)
+        tall = max(ABOVE + rows_h + BELOW, 28 + 24 * len(name) + 32)
+        top = y
+        bands["y"].append((y, y + ABOVE))
+        y += ABOVE
+        for j, r in enumerate(st["rows"]):
             h = max(n["h"] for n in r)
             for n in r:
                 n["y"] = y + (h - n["h"]) / 2
             y += h
-            bands["y"].append((y, y + ROW_GAP))
-            y += ROW_GAP
+            if j < len(st["rows"]) - 1:
+                bands["y"].append((y, y + ROW_GAP))
+                y += ROW_GAP
+        bands["y"].append((y, top + tall))
+        y = top + tall
+        marks.append((top, tall, [(f"{k:02d}", 20, INK, True)] + [(t, 16, INK, True) for t in name]))
+    shapes.append(dict(kind="rect", x=0, y=0, w=x, h=BAR, fill="#f2f3f5", line="#c9cdd4", rows=[("  " + spec["title"], 26, INK, True)], align=0))
+    shapes.append(dict(kind="rect", x=0, y=TOP, w=STAGE_W, h=HEAD, fill="#dee0e3", line="#8f959e", rows=[("阶段", 18, INK, True)]))
     for l in lanes:
-        head, floor, _, _ = ROLE[l["role"]]
-        shapes.append(dict(kind="rect", x=l["x"], y=y0, w=l["w"], h=y - y0, fill=floor, line=RULE, lw=1))
-        shapes.append(dict(kind="rect", x=l["x"], y=y0, w=l["w"], h=HEAD, fill=head, line=head, lw=1, rows=[(l["name"], 18, "#ffffff")]))
-    for my, name in marks:
-        if my > y0 + HEAD:
-            shapes.append(dict(kind="rule", x=x0, y=my, w=x - x0))
-        shapes.append(dict(kind="text", x=x0 + 16, y=my + 12, w=text_w(name, 16) + 24, h=26, rows=[(name, 16, STAGE)]))
-    return x, y
+        head, floor = ROLE[l["role"]][:2]
+        shapes.append(dict(kind="rect", x=l["x"], y=TOP + HEAD, w=l["w"], h=y - TOP - HEAD, fill=floor, line=INK))
+        shapes.append(dict(kind="rect", x=l["x"], y=TOP, w=l["w"], h=HEAD, fill=head, line=INK, rows=[(l["name"], 20, "#ffffff", True)]))
+    for top, tall, name in marks:
+        shapes.append(dict(kind="rect", x=0, y=top, w=STAGE_W, h=tall, fill="#ffffff", line="#8f959e", rows=name))
+        if top > TOP + HEAD:
+            shapes.append(dict(kind="rect", x=STAGE_W, y=top, w=x - STAGE_W, h=1, fill=RULE, line=None))
+    kinds = {n["kind"] for r in rows for n in r}
+    keys = [(8, *ROLE[r][2:4], name) for r, name in dict.fromkeys((l["role"], l.get("legend") or ROLE[l["role"]][4]) for l in lanes)]
+    keys += [(10, *JUDGE, "判断")] * ("judge" in kinds) + [(8, *ERROR, "失败、异常")] * ("error" in kinds)
+    plain = "、".join(t for k, t in (("note", "补充说明"), ("sub", "子流程")) if k in kinds)
+    keys += [(8, *PLAIN, plain)] if plain else []
+    kx = STAGE_W
+    for form, bg, line, name in keys:
+        shapes.append(dict(kind="key", form=form, x=kx, y=y + 20, w=28, h=18, fill=bg, line=line, lw=2))
+        shapes.append(dict(kind="text", x=kx + 34, y=y + 16, w=text_w(name, 15) + 16, h=26, rows=[(name, 15, SUB, False)]))
+        kx += 34 + text_w(name, 15) + 40
+    return x, y + 50
 
 
 def port(n, side):
@@ -167,18 +205,18 @@ def port(n, side):
     return round(n["x"] + n["w"] * fx, 2), round(n["y"] + n["h"] * fy, 2)
 
 
-def route(links, nodes, blocked, bands):
+def route(links, nodes, bands):
     """在列间和行间的空白里走直角线：不穿节点，少拐弯，不和去别处的线重叠。"""
-    boxes = [(n["x"] - 8, n["y"] - 8, n["x"] + n["w"] + 8, n["y"] + n["h"] + 8) for n in nodes.values()] + blocked
+    boxes = [(n["x"] - 8, n["y"] - 8, n["x"] + n["w"] + 8, n["y"] + n["h"] + 8) for n in nodes.values()]
     xs = {round(a + (b - a) * t, 2) for a, b in bands["x"] for t in (.3, .5, .7)}
-    ys = {round(a + (b - a) * t, 2) for a, b in bands["y"] for t in (.3, .5, .7)}
+    ys = {round(a + (b - a) * t, 2) for a, b in bands["y"] for t in (.2, .4, .6)}  # 偏上走，箭头前面留长一点
     for n in nodes.values():
         for s in SIDES:
             px, py = port(n, s)
             (xs if s in ("top", "bottom") else ys).add(px if s in ("top", "bottom") else py)
     xs, ys = sorted(xs), sorted(ys)
     ix, iy = {v: i for i, v in enumerate(xs)}, {v: i for i, v in enumerate(ys)}
-    mid = {round((a + b) / 2, 2) for band in bands.values() for a, b in band}
+    mid = {round((a + b) / 2, 2) for a, b in bands["x"]} | {round(a + (b - a) * .4, 2) for a, b in bands["y"]}
     used, ports = [], {}
     fan_in = {i: sum(e["to"] == i for e in links) for i in nodes}
 
@@ -198,7 +236,7 @@ def route(links, nodes, blocked, bands):
                 if e["from"] != f["from"] and abs(a[k] - c[k]) < 6 and min(max(a[m], b[m]), max(c[m], d[m])) - max(min(a[m], b[m]), min(c[m], d[m])) > 1:
                     cost += 3000
             else:
-                cost += 260 * cross(a, b, c, d)
+                cost += 600 * cross(a, b, c, d)
         return cost
 
     def step_out(p, side):
@@ -280,10 +318,6 @@ def route(links, nodes, blocked, bands):
                 out.append(b)
         return out + [pts[-1]]
 
-    for e in links:
-        if e.get("dashed"):  # 去子流程的虚线从右边出去
-            e.setdefault("out", "right")
-
     def aligned(e):
         a, b = nodes[e["from"]], nodes[e["to"]]
         dx, dy = abs(port(a, "top")[0] - port(b, "top")[0]), abs(port(a, "left")[1] - port(b, "left")[1])
@@ -326,7 +360,7 @@ def label_at(e):
     """连线文字放在第一段；几条线共用第一段时放到靠近终点的那段，免得叠在一起。"""
     pts = e["pts"][::-1] if e.get("shared") else e["pts"]
     seg = [math.dist(a, b) for a, b in zip(pts, pts[1:])]
-    k = 1 if e.get("shared") and seg[0] < 50 and len(seg) > 1 else 0  # 最后一段太短，文字会盖住箭头
+    k = 1 if seg[0] < (50 if e.get("shared") else 36) and len(seg) > 1 else 0  # 这一段太短，文字会盖住箭头或菱形的角
     d = min(seg[k] / 2, 46)
     (x1, y1), (x2, y2) = pts[k:k + 2]
     t = (sum(seg[:k]) + d) / sum(seg)
@@ -342,14 +376,14 @@ def fill(c):
 
 
 def rich(paras, align=1):
-    """paras: [(文字, 字号, 颜色)]，一项一行；行已经折好，不靠飞书自己折。"""
+    """paras: [(文字, 字号, 颜色, 加粗)]，一项一行；行已经折好，不靠飞书自己折。"""
     text, marks, table = "", [], {}
-    for k, (t, s, c) in enumerate(paras):
+    for k, (t, s, c, b) in enumerate(paras):
         t = t if k == len(paras) - 1 else t + "\n"
         text += t
         marks += [1000 + k] * (len(t.encode("utf-16-le")) // 2)
-        table[str(1000 + k)] = {"fontSize": s, "fontWeight": "Regular", "fill": fill(c), "lineThrough": False, "italic": False, "underline": False}
-    return {"text": text, "fontFamily": "Noto Sans SC", "fontSize": paras[0][1], "fontWeight": "Regular", "sizeMode": 2,
+        table[str(1000 + k)] = {"fontSize": s, "fontWeight": "Bold" if b else "Regular", "fill": fill(c), "lineThrough": False, "italic": False, "underline": False}
+    return {"text": text, "fontFamily": "Noto Sans SC", "fontSize": paras[0][1], "fontWeight": "Bold" if paras[0][3] else "Regular", "sizeMode": 2,
             "horizontalAlign": align, "verticalAlign": 1, "paragraphSpacing": 0, "textCase": 0, "fill": fill(paras[0][2]),
             "overrideInfo": {"characterStyleOverrides": {"data": marks}, "styleOverrideTable": {"data": table}},
             "lineThrough": False, "padding": 0, "italic": False, "underline": False,
@@ -383,26 +417,24 @@ def link_node(i, e, ids):
             "startPoint": {**rel[0], "edited": False}, "endPoint": {**rel[-1], "edited": False},
             "turningPoints": {"data": rel[1:-1]} if len(rel) > 2 else {}, "captions": {}, "crossLine": False}
     if e.get("text"):
-        style = rich([(e["text"], 14, INK)])
+        style = rich([(e["text"], 14, INK, False)])
         style.update(sizeMode=0, overrideInfo={"characterStyleOverrides": {}, "styleOverrideTable": {}}, paragraphStyles={})
         conn["captions"] = {"data": [{"textStyle": style, "t": label_at(e)[0], "autoDirection": False, "positionType": 0, "textBoxWidth": -1}]}
-    dash = {"dashes": {"data": [6, 6]}} if e.get("dashed") else {}
     return {"id": i, "info": {
         "baseV2": {"x": x0, "y": y0, "angle": 0, "width": max(p[0] for p in pts) - x0, "height": max(p[1] for p in pts) - y0, "isUniform": False},
-        "borderV2": {"borderStyleItem": {"lineWidth": 2, "advanceSettings": {"start": 0, "end": 1, **dash}}}, "connectorV2": conn,
+        "borderV2": {"borderStyleItem": {"lineWidth": 2, "advanceSettings": {"start": 0, "end": 1}}}, "connectorV2": conn,
         "theme": {"fillColorCode": -1, "textColorCode": -1, "textBackgroundColorCode": -1, "borderStyleCode": -1, "borderWidthCode": -1,
-                  "borderColorCode": -1, "connectTypeCode": 1, "connectStyleCode": 2 if dash else 1, "connectWidthCode": 2,
-                  "connectColor": 0x64000000 + rgb(LINE), "iconBorderColor": -1, "iconFillColor": -1, "fillCodeType": 1, "borderColorCodeType": 1},
+                  "borderColorCode": -1, "connectTypeCode": 1, "connectStyleCode": 1, "connectWidthCode": 2,
+                  "connectColor": 0x64000000 + rgb(INK), "iconBorderColor": -1, "iconFillColor": -1, "fillCodeType": 1, "borderColorCodeType": 1},
         "zIndexCapabilityV2": {}, "opacity": {"fillOpacity": 100, "borderOpacity": 100}}}
 
 
 def look(n):
+    if n["kind"] in ("note", "sub", "end"):
+        return 1 if n["kind"] == "end" else 8, *PLAIN
     if n["kind"] == "judge":
-        return 10, *JUDGE, 2
-    if n["kind"] == "error":
-        return 8, *ERROR, 1
-    _, _, bg, line = ROLE[n["role"]]
-    return {"sub": 21, "start": 1, "end": 1}.get(n["kind"], 8), bg, line, 1
+        return 10, *JUDGE
+    return 8, *(ERROR if n["kind"] == "error" else ROLE[n["role"]][2:4])
 
 
 def to_nodes(shapes, nodes, links):
@@ -413,53 +445,52 @@ def to_nodes(shapes, nodes, links):
         if s["kind"] == "text":
             node = shape_node(i, s["x"], s["y"], s["w"], s["h"], 0, None, None, 0, s["rows"], 0)
             del node["info"]["compositeShape"], node["info"]["fillV2"]
-        elif s["kind"] == "rule":
-            node = shape_node(i, s["x"], s["y"], s["w"], 1, 11, RULE, RULE, 1, None)
         else:
-            node = shape_node(i, s["x"], s["y"], s["w"], s["h"], 11, s["fill"], s.get("line"), s.get("lw", 0), s.get("rows"))
+            node = shape_node(i, s["x"], s["y"], s["w"], s["h"], s.get("form", 11), s["fill"], s["line"], s.get("lw", 1), s.get("rows"), s.get("align", 1))
         out.append(node)
     for i, n in nodes.items():
-        out.append(shape_node(ids[i], n["x"], n["y"], n["w"], n["h"], *look(n), lines_of(n)))
+        form, bg, line = look(n)
+        out.append(shape_node(ids[i], n["x"], n["y"], n["w"], n["h"], form, bg, line, 2, lines_of(n)))
     return out + [link_node(f"c1:{k}", e, ids) for k, e in enumerate(links, 1)]
 
 
 def to_svg(shapes, nodes, links, w, h):
-    side = max(w, h)  # 画布留成正方形，qlmanage 出图才不会裁掉右边或下边
-    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}" width="{side}" height="{side}" font-family="PingFang SC,Noto Sans SC,sans-serif">',
-         f'<defs><marker id="a" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L9 4L0 8z" fill="{LINE}"/></marker></defs>',
-         f'<rect width="{side}" height="{side}" fill="#fff"/>']
+    side = max(w, h) + 40  # 画布留成正方形，qlmanage 出图才不会裁掉右边或下边
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 {side} {side}" width="{side}" height="{side}" font-family="PingFang SC,Noto Sans SC,sans-serif">',
+         f'<defs><marker id="a" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L9 4L0 8z" fill="{INK}"/></marker></defs>',
+         f'<rect x="-20" y="-20" width="{side}" height="{side}" fill="#fff"/>']
 
     def words(rows, cx, cy, anchor="middle"):
-        y = cy - sum(s * 1.5 for _, s, _ in rows) / 2
-        for t, s, c in rows:
-            y += s * 1.5
-            o.append(f'<text x="{cx}" y="{y - s * .42}" font-size="{s}" fill="{c}" text-anchor="{anchor}">{html.escape(t)}</text>')
-    for s in shapes:
-        if s["kind"] != "text":
-            o.append(f'<rect x="{s["x"]}" y="{s["y"]}" width="{s["w"]}" height="{s.get("h", 1)}" fill="{s.get("fill", RULE)}" stroke="{s.get("line", "none")}"/>')
-        if s.get("rows"):
-            left = s["kind"] == "text"
-            words(s["rows"], s["x"] if left else s["x"] + s["w"] / 2, s["y"] + s["h"] / 2, "start" if left else "middle")
-    for e in links:
-        p = " ".join(f"{x},{y}" for x, y in e["pts"])
-        dash = 'stroke-dasharray="6 6"' if e.get("dashed") else ""
-        o.append(f'<polyline points="{p}" fill="none" stroke="{LINE}" stroke-width="2" marker-end="url(#a)" {dash}/>')
-    for n in nodes.values():
-        form, bg, line, lw = look(n)
-        x, y, a, b = n["x"], n["y"], n["w"], n["h"]
+        y = cy - sum(s * 1.4 for _, s, _, _ in rows) / 2
+        for t, s, c, b in rows:
+            y += s * 1.4
+            o.append(f'<text x="{cx}" y="{y - s * .38}" font-size="{s}" font-weight="{600 if b else 400}" fill="{c}" text-anchor="{anchor}">{html.escape(t.strip())}</text>')
+
+    def box(form, x, y, a, b, bg, line, lw):
+        line = line or "none"
         if form == 10:
             o.append(f'<polygon points="{x + a / 2},{y} {x + a},{y + b / 2} {x + a / 2},{y + b} {x},{y + b / 2}" fill="{bg}" stroke="{line}" stroke-width="{lw}"/>')
         else:
-            o.append(f'<rect x="{x}" y="{y}" width="{a}" height="{b}" rx="{b / 2 if form == 1 else 0 if form == 21 else 8}" fill="{bg}" stroke="{line}" stroke-width="{lw}"/>')
-            if form == 21:
-                o.append(f'<path d="M{x + 12} {y}v{b}M{x + a - 12} {y}v{b}" stroke="{line}"/>')
-        words(lines_of(n), x + a / 2, y + b / 2)
+            o.append(f'<rect x="{x}" y="{y}" width="{a}" height="{b}" rx="{ {1: b / 2, 8: min(8, b / 4)}.get(form, 0)}" fill="{bg}" stroke="{line}" stroke-width="{lw}"/>')
+    for s in shapes:
+        if s["kind"] != "text":
+            box(s.get("form", 11), s["x"], s["y"], s["w"], s["h"], s["fill"], s["line"], s.get("lw", 1))
+        if s.get("rows"):
+            left = s["kind"] == "text" or s.get("align") == 0
+            words(s["rows"], s["x"] + (12 if s.get("align") == 0 else 0) if left else s["x"] + s["w"] / 2, s["y"] + s["h"] / 2, "start" if left else "middle")
+    for e in links:
+        p = " ".join(f"{x},{y}" for x, y in e["pts"])
+        o.append(f'<polyline points="{p}" fill="none" stroke="{INK}" stroke-width="2" marker-end="url(#a)"/>')
+    for n in nodes.values():
+        form, bg, line = look(n)
+        box(form, n["x"], n["y"], n["w"], n["h"], bg, line, 2)
+        words(lines_of(n), n["x"] + n["w"] / 2, n["y"] + n["h"] / 2)
     for e in links:
         if e.get("text"):
             _, x, y = label_at(e)
             tw = text_w(e["text"], 14) + 8
             o.append(f'<rect x="{x - tw / 2}" y="{y - 11}" width="{tw}" height="22" fill="#fff"/>')
-            words([(e["text"], 14, INK)], x, y)
+            words([(e["text"], 14, INK, False)], x, y)
     return "\n".join(o + ["</svg>"])
 
 
@@ -467,25 +498,12 @@ def build(spec):
     bad, nodes = check(spec)
     if bad:
         return bad, [], None
-    shapes, blocked, bands = [], [], {"x": [], "y": []}
-    title = spec["title"]
-    shapes.append(dict(kind="text", x=40, y=24, w=text_w(title, 28) + 40, h=42, rows=[(title, 28, INK)]))
-    right, bottom = layout(spec, 40, 90, shapes, blocked, bands)
-    for sub in spec.get("subflows", []):
-        first = next((e for e in spec["links"] if e.get("dashed") and e["to"] in {n["id"] for st in sub["stages"] for r in st["rows"] for n in r}), None)
-        top = 90
-        if first and "y" in nodes[first["from"]]:  # 子流程第一步和主图里的入口对齐，虚线才是直的
-            for n in sub["stages"][0]["rows"][0]:
-                size(n)
-            a, lead = nodes[first["from"]], max(n["h"] for n in sub["stages"][0]["rows"][0])
-            top = a["y"] + a["h"] / 2 - lead / 2 - HEAD - (STRIP + 24 if sub["stages"][0].get("name") else ROW_GAP / 2)
-        bands["x"].append((right, right + 100))
-        right, low = layout(sub, right + 100, max(90, top), shapes, blocked, bands)
-        bottom = max(bottom, low)
-    bad, crossed = route(spec["links"], nodes, blocked, bands)
+    shapes, bands = [], {"x": [], "y": []}
+    right, bottom = layout(spec, shapes, bands)
+    bad, crossed = route(spec["links"], nodes, bands)
     if bad:
         return bad, crossed, None
-    return [], crossed, (to_nodes(shapes, nodes, spec["links"]), to_svg(shapes, nodes, spec["links"], right + 40, bottom + 40))
+    return [], crossed, (to_nodes(shapes, nodes, spec["links"]), to_svg(shapes, nodes, spec["links"], right, bottom))
 
 
 def main():
@@ -502,7 +520,7 @@ def main():
     (out / "nodes.json").write_text(json.dumps(made[0], ensure_ascii=False), "utf-8")
     (out / "preview.svg").write_text(made[1], "utf-8")
     for c in crossed:
-        print(f"提醒：{c}。能换列、换行，或让一支就地结束，就别交叉")
+        print(f"提醒：{c}。能换列、换行就别交叉")
     print(f"已生成 {out}/nodes.json、{out}/preview.svg，先看 preview.svg 再写画板")
     return 0
 

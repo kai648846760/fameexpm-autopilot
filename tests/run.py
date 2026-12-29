@@ -1422,8 +1422,17 @@ def t_flowchart():
         c = n["info"].get("connectorV2")
         assert not c or {c["startObject"]["objectId"], c["endObject"]["objectId"]} <= ids
     broken = json.loads(raw)
-    broken["links"].pop()
+    broken["links"] = [e for e in broken["links"] if e.get("text") != "否"]
     assert any("判断至少要有两条线" in b for b in flow.build(broken)[0])
+    two = json.loads(raw)
+    two["stages"][0]["rows"].append([{"id": "end2", "lane": "f", "kind": "end", "text": "结束"}])
+    two["links"].append({"from": "user", "to": "end2"})
+    assert any("只放一个「结束」" in b for b in flow.build(two)[0])
+    tied = json.loads(raw)
+    tied["links"].append({"from": "tip", "to": "read"})
+    assert any("补充说明不连线" in b for b in flow.build(tied)[0])
+    old = dict(json.loads(raw), subflows=[{}])
+    assert any("子流程不画在主图右边" in b for b in flow.build(old)[0])
 
 
 def t_prompts_and_docs():

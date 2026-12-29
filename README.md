@@ -52,8 +52,8 @@ git clone https://github.com/kai648846760/fameexpm-autopilot.git ~/FameexPM/proj
 
 **以你的名义回同事**：带「（你的名字 AI）」。
 
-- PRD 写明了的，它拿原文核对过，直接回。
-- 其他的先给你看，回「发」才发出去。
+- 都先给你看，回「发」才发出去。PRD 写明了的，卡片上附原文。
+- 想让 PRD 写明的、你亲口让发的直接发：`python3 pm.py config set outreach.ask_all false`，再 `scripts/service.sh restart`。
 - 验收、评审、上线、延期、改需求，永远要你自己定。
 
 **让它停**：发 `#停`。飞书不通时，在终端运行 `python3 pm.py pause`。

@@ -159,7 +159,7 @@ def world(status=None, **cfg):
     Store().root and [os.unlink(os.path.join(Store().root, f)) for f in os.listdir(Store().root) if os.path.isfile(os.path.join(Store().root, f))]
     clock.now = lambda c: NOON.replace(tzinfo=clock.tz(c))
     lk, ag = FakeLark(), FakeAgents()
-    c = settings.merge(settings.load(), cfg)
+    c = settings.merge(settings.merge(settings.load(), {"outreach": {"ask_all": False}}), cfg)     # 直接发的那几条规则也要测；默认的见 t_ask_all
     g = Gateway(c, lk, ag, Store())
     g.start()
     with g.st.edit("identity") as d:
@@ -503,6 +503,23 @@ def t_send_quote_direct():
     g, lk, ag = world()
     g.talk.send("PR-01001", "旧仓位按老算法，到平仓为止。", reply_to="5", quote="旧仓位按老算法计算，直到平仓为止")
     assert lk.sent[0]["text"].endswith("（甲 AI）") and lk.sent[0]["reply_to"] == "5"
+
+
+def t_ask_all():
+    """默认：以使用者名义发给同事的，不管有没有依据，都先给他看，他回「发」才发。"""
+    assert settings.DEFAULTS["outreach"]["ask_all"] is True
+    g, lk, ag = world(outreach={"ask_all": True}, refuse={"auto": True})
+    q = "旧仓位按老算法计算，直到平仓为止"
+    refused(7, g.talk.send, "PR-01001", "旧仓位按老算法，到平仓为止。", reply_to="5", quote=q)
+    assert q in lk.cards[-1]["body"]                                 # 卡片上看得到依据
+    refused(7, g.talk.send, "PR-01001", "旧仓位按老算法，直到平仓。", comment="77", quote=q)
+    g.event(msg("#PR-01001 告诉群里旧仓位不动")); g.pump.run()
+    refused(7, g.talk.send, "PR-01001", "旧仓位不动。", chat=GROUP, owner_said="告诉群里旧仓位不动")
+    last = lk.cards[-1]["id"]
+    assert "草稿" in g.talk.refuse("PR-01001", "private", "7", BOB)
+    assert not lk.sent
+    g.event(msg("发", parent=last))
+    assert len(lk.sent) == 1 and lk.sent[0]["text"].startswith("旧仓位不动。")
 
 
 def t_doc_comment_reply():

@@ -93,13 +93,14 @@ DEFAULTS = {
     "outreach": {
         "start_hour": 10, "end_hour": 19, "workdays": [0, 1, 2, 3, 4], "tz": "Asia/Dubai", "tz_offset": 4,
         "dm_max": 300, "group_max": 600, "draft_expire_hours": 48, "ai_rounds": 1,
+        "ask_all": True,        # 以使用者名义发给同事的，一律先挂草稿等他回「发」；False = PRD 写明的、他亲口让发的直接发
     },
     "say": {"max_per_hour": 8, "urgent": True, "stuck_min": 5, "max_images": 5},     # stuck_min：同一步连着失败几分钟就加急提醒；max_images：一张卡片下面最多贴几张图
     # ---- 自动更新：只装打了版本号的；没装成会自动退回
     "update": {"auto": True, "hour": 5},
     # ---- 每天复盘：工作日几点发；sop_doc = SOP 的飞书文档，批准的改动也同步过去，空 = 没有
     "review": {"enabled": True, "at": "18:30", "sop_doc": ""},
-    # ---- 跟产品无关的问题，固定这样拒绝（{owner} 换成产品的名字）。auto = 不用先给产品看，直接发
+    # ---- 跟产品无关的问题，固定这样拒绝（{owner} 换成产品的名字）。auto = 不用先给产品看，直接发（outreach.ask_all 开着时不生效）
     "refuse": {
         "auto": False,
         "internals": "助理内部怎么搭的不对外说明。产品需求、规则、PRD 的问题直接问，我来答。",

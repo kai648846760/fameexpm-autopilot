@@ -275,7 +275,8 @@ class Talk:
         return False
 
     def send(self, req, text, chat=None, user=None, reply_to=None, quote=None, owner_said=None, check=False, comment=None, replace=()):
-        """默认先给使用者看（草稿）。直接发的只有两种：答案在本需求 PRD 里写明了（给出原文，这里去文档里核对）；使用者亲口让发的。"""
+        """先给使用者看（草稿），他回「发」才发。outreach.ask_all 关掉以后，有两种直接发：
+        答案在本需求 PRD 里写明了（给出原文，这里去文档里核对）；使用者亲口让发的。"""
         text = T.AI_TAIL_RE.sub("", text.strip()).strip()
         if not (chat or user or reply_to or comment):
             raise Refused(FAIL, "没说发给谁：--chat 群、--user 人、--reply-to 哪条消息，或 --comment 哪条文档评论")
@@ -294,6 +295,8 @@ class Talk:
         why = self._must_ask(req, text, quote, owner_said)
         if not why and not (reply_to or comment) and not owner_said and not self.on(req):
             raise Refused(HOURS, "现在不是工作时间，这个需求也没设成全天，主动找人等到上班。用 pm.py wake 约到那时再发；回复别人的不受限")
+        if not why and self.cfg["outreach"]["ask_all"]:
+            why = "以你名义发给同事的，都先给你看。" + ("依据：你说过「%s」" % owner_said[:80] if owner_said else "PRD 原文核对过：「%s」" % quote[:80])
         new = [m for m in self.st.read("queue").values() if m["req"] == req and m["state"] == "queued" and m["kind"] in ("owner", "colleague")]
         if new:
             raise Refused(NEWMSG, "还有没给你看过的新消息，马上就转过来，看完再决定发不发")
@@ -318,18 +321,19 @@ class Talk:
     def refuse(self, req, kind, reply_to, at):
         """跟产品无关的问题：用固定的话拒绝。同一个人同一类一天只回一次，再问就不接话。"""
         c, key = self.cfg["refuse"], "%s|%s" % (at, kind)
+        auto = c["auto"] and not self.cfg["outreach"]["ask_all"]
         if self.st.read("pause").get("all") or req in (self.st.read("pause").get("reqs") or []):
             raise Refused(PAUSED, "暂停着，没发")
         if any(x["key"] == key and x["did"] != "再问，没回" for x in self.st.tail("refused", time.time() - 86400)):
             self.st.log("refused", {"req": req, "kind": kind, "key": key, "did": "再问，没回"})
             return "今天已经这样回过他一次，这次不用回，也不用告诉产品"
         d = {"req": req, "text": '<at user_id="%s"></at> %s' % (at, c[kind].replace("{owner}", self.me["name"])), "chat": None, "user": None, "reply_to": reply_to}
-        if c["auto"]:
+        if auto:
             self._out(d)
         else:
-            did = self.draft(d, "拒绝的话还没设成自动发")
-        self.st.log("refused", {"req": req, "kind": kind, "key": key, "did": "直接回了" if c["auto"] else "挂成草稿 " + did})
-        return "已拒绝，不用再说什么" if c["auto"] else "已经挂成草稿 %s 等产品点头，不用再发" % did
+            did = self.draft(d, "以你名义发给同事的，都先给你看" if self.cfg["outreach"]["ask_all"] else "拒绝的话还没设成自动发")
+        self.st.log("refused", {"req": req, "kind": kind, "key": key, "did": "直接回了" if auto else "挂成草稿 " + did})
+        return "已拒绝，不用再说什么" if auto else "已经挂成草稿 %s 等产品点头，不用再发" % did
 
     def _must_ask(self, req, text, quote, owner_said):
         if owner_said:

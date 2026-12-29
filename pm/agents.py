@@ -1,6 +1,7 @@
 """Paseo 里的 agent：建、送话、看时间线。送到 = 在它的时间线里看得到那条的编号。"""
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -22,6 +23,14 @@ class AgentError(Exception):
 
 class PaseoDown(AgentError):
     pass
+
+
+def epoch(s):
+    """Paseo 的时间 → 秒；认不出来 = 0"""
+    try:
+        return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
 
 
 class Agents:
@@ -49,12 +58,13 @@ class Agents:
             raise AgentError("paseo %s 的输出不是 JSON" % args[0])
 
     def all(self):
-        """→ {需求号: {id, status}}，只算本项目建的。"""
+        """→ {需求号: {id, status, at 最后有动静的时刻, held 后台还有活或在等授权}}，只算本项目建的。"""
         out = {}
         for a in self._json("ls", "-g") or []:
             req = (a.get("labels") or {}).get(LABEL)
             if req and a.get("archivedAt") in (None, "", "None"):
-                out[req] = {"id": a["id"], "status": str(a.get("status") or "").lower()}
+                out[req] = {"id": a["id"], "status": str(a.get("status") or "").lower(), "at": epoch(a.get("updatedAt")),
+                            "held": bool((a.get("backgroundWork") or {}).get("count") or a.get("waitingOn"))}
         return out
 
     def create(self, req, title, prompt):
@@ -114,7 +124,15 @@ class Agents:
         self._run("stop", aid, "--json")
 
     def archive(self, aid):
+        """归档会话，侧栏那条（工作区）也一起收；里面还有别的会话就只收这一个。归档了还能 send 叫醒，之前聊的都在。"""
+        rows = {a["id"]: a for a in self._json("ls", "-a", "-g") or []}
         self._run("archive", aid)
+        ws = (rows.get(aid) or {}).get("workspaceId")
+        if ws and not any(a.get("workspaceId") == ws and a.get("archivedAt") in (None, "", "None") for i, a in rows.items() if i != aid):
+            try:
+                self._run("workspace", "archive", ws)           # 不加 --force：里面有开着的终端之类，它会拒绝，就留着
+            except AgentError:
+                pass
 
     def commands(self, aid):
         """最近跑过的命令 [(编号, 命令)]，事后核查用。"""

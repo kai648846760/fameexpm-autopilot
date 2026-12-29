@@ -106,5 +106,6 @@ scripts/service.sh restart                      # 生效
 - `outreach.start_hour`、`outreach.end_hour`：几点到几点才主动找同事（迪拜时间）。
 - `knowledge.use_gbrain`：本机装了 GBrain 的可以打开，当补充。
 - `agent.max_running`：最多几个助理同时干活。
+- `agent.archive_min`：自动建的会话闲置几分钟就归档，默认 60；`0` 是不归档。来新消息会叫醒原来那个，接着之前的聊。你自己开的会话不会动。
 
 给改代码的人看：[docs/design.md](docs/design.md)。

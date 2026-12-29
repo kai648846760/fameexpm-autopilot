@@ -530,17 +530,29 @@ class Gateway:
                 self.router._quiet(self.ag.stop, a["id"])
                 self.alert("%s 停下了：绕过检查直接往外写" % r, "**先看看这条命令做了什么**\n%s\n没问题就发 `#继续 %s`。" % (bad[0][1][:300], r), "red", urgent=True)
 
-    def tidy(self):
-        """不再跟的（回看做完了、退回积压了），空闲着的 agent 归档。"""
+    def tidy(self, now=None):
+        """自动建的会话收一收：不再跟的，空了就归档；还在跟的，闲置久了也归档，记下编号，来消息时叫醒同一个。产品自己开的会话不碰。"""
+        now, limit = now or time.time(), self.cfg["agent"]["archive_min"] * 60
         try:
             live = self.ag.all()
         except AgentError:
             return
-        busy = {m["req"] for m in self.st.read("queue").values()} | self.talk.waiting_reqs() | set(self.reqs) | {"POOL", REVIEW}
+        queued = {m["req"] for m in self.st.read("queue").values()}
+        keep = self.talk.waiting_reqs() | set(self.reqs) | {"POOL", REVIEW}
         for r, a in live.items():
-            if r not in busy and a["status"] not in BUSY:
-                self.router._quiet(self.ag.archive, a["id"])
-                log.info("归档 %s", r)
+            if r in queued or a["status"] in BUSY or a.get("held"):
+                continue
+            if r in keep and not (limit and a.get("at") and now - a["at"] >= limit):
+                continue
+            try:
+                self.ag.archive(a["id"])
+            except AgentError as e:
+                log.warning("归档 %s 没成：%s", r, e)
+                continue
+            if r in keep:
+                with self.st.edit("parked") as d:
+                    d[r] = a["id"]
+            log.info("归档 %s", r)
 
     def devices(self):
         """占着手机、模拟器忘了还的收回来。"""
@@ -642,7 +654,7 @@ class Gateway:
         self.every("morning", 300, self.morning, now)
         self.every("review", 60, self.daily_review, now)
         self.every("devices", 300, self.devices, now)
-        self.every("tidy", 3600, self.tidy, now)
+        self.every("tidy", 600, self.tidy, now)
         self.every("warm", c["knowledge"]["cache_hours"] * 3600, self.warm, now)
 
     def run(self, seconds=0):

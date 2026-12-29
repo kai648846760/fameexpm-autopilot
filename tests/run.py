@@ -18,7 +18,7 @@ os.environ["FPM_STATE"], os.environ["FPM_LOCAL"] = os.path.join(TMP.name, "s"), 
 
 from pm import board, clock, data, device, gateway, kb, pool, prompt, queue, review, route, settings, update  # noqa: E402
 from pm import text as T  # noqa: E402
-from pm.agents import AgentError, PaseoDown  # noqa: E402
+from pm.agents import AgentError, Agents, PaseoDown  # noqa: E402
 from pm.gateway import BYPASS_RE, Gateway, bypass  # noqa: E402
 from pm.lark import AUTH_RE, UNSURE_RE, AuthError, LarkError, Uncertain  # noqa: E402
 from pm.store import Store  # noqa: E402
@@ -150,7 +150,9 @@ class FakeAgents:
     def confirm(self, aid, token, sec=8): return self.state_of(aid, token)
     def reload(self, aid): pass
     def stop(self, aid): self.stopped.append(aid)
-    def archive(self, aid): self.live.pop(aid[2:], None)
+    def archive(self, aid):
+        self.live.pop(aid[2:], None)
+        self.archived = getattr(self, "archived", []) + [aid]
     def commands(self, aid): return self.cmds.get(aid, [])
 
 
@@ -1166,6 +1168,65 @@ def t_tidy():
     ag.live = {r: {"id": "a-" + r, "status": "idle"} for r in ("PR-01001", "PR-07777", "POOL")}
     g.tidy()
     assert set(ag.live) == {"PR-01001", "POOL"}
+    assert not g.st.read("parked")                                  # 不跟的不用再叫醒
+
+
+def t_idle_archived_then_woken():
+    """闲置满 1 小时的归档；来消息叫醒原来那个，不新建。"""
+    g, lk, ag = world()
+    now = time.time()
+    row = lambda sec, **k: dict({"id": "a-PR-01001", "status": "idle", "at": now - sec}, **k)      # noqa: E731
+    for a in (row(3500), row(9999, status="running"), row(9999, held=True), row(9999, at=0)):       # 没到点、在干活、后台有活、时间认不出来
+        ag.live = {"PR-01001": a}
+        g.tidy(now)
+        assert ag.live, a
+    ag.live = {"PR-01001": row(3700)}
+    t = queue.put(g.st, "PR-01001", "stage", "还没送的")
+    g.tidy(now)
+    assert ag.live                                                  # 有消息排着
+    g.pump._drop(t)
+    g.cfg["agent"]["archive_min"] = 0
+    g.tidy(now)
+    assert ag.live                                                  # 关掉了
+    g.cfg["agent"]["archive_min"] = 60
+    g.tidy(now)
+    assert not ag.live and g.st.read("parked") == {"PR-01001": "a-PR-01001"}
+
+    made, ag.create = [], lambda *a: made.append(a) or "a-new"
+    ag.got = []
+    queue.put(g.st, "PR-01001", "owner", "接着做")
+    g.pump.run(now)
+    assert not made and len(ag.got) == 1 and "接着做" in ag.got[0][1] and "重读" in ag.got[0][1], ag.got
+    assert not g.st.read("parked") and not lk.cards[1:]
+
+
+def t_wake_failed_creates_new():
+    """叫不醒：记着重试，下一次新建；Paseo 断了不算，编号留着。"""
+    g, lk, ag = world()
+    now = time.time()
+    for err, left in ((PaseoDown("断了"), True), (AgentError("没有这个会话"), False)):
+        with g.st.edit("parked") as d:
+            d["PR-01001"] = "a-old"
+        def send(aid, text, e=err): raise e
+        ag.send = send
+        t = queue.put(g.st, "PR-01001", "stage", "一条 %s" % left)
+        g.pump.run(now)
+        assert g.st.read("queue")[t]["state"] == "queued" and bool(g.st.read("parked")) == left
+        if left:
+            g.pump._drop(t)
+    g.pump.run(now + 60)
+    assert "PR-01001" in ag.live and any("一条 False" in x for _, x in ag.got)
+
+
+def t_archive_workspace():
+    """归档会话时侧栏那条也收；同一个工作区还有别的会话就留着。"""
+    ag, ran = Agents(settings.load()), []
+    ag._run = lambda *a, **k: ran.append(a) or ""
+    for other, want in ((None, False), ("2026-12-29T10:00:00.000Z", True)):
+        ran.clear()
+        ag._json = lambda *a, o=other, **k: [{"id": "x", "workspaceId": "w1", "archivedAt": None}, {"id": "y", "workspaceId": "w1", "archivedAt": o}]
+        ag.archive("x")
+        assert ran[0] == ("archive", "x") and (("workspace", "archive", "w1") in ran) == want, ran
 
 
 # ================================ 文字、配置、规则

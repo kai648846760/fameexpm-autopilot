@@ -18,7 +18,8 @@ DEFAULTS = {
         "posthog": "posthog-cli",
     },
     # provider = Paseo 里的后端名；model 空 = 后端自己的默认；mode 空 = 按 MODES 取
-    "agent": {"provider": "claude", "model": "", "mode": "", "max_running": 3},
+    "agent": {"provider": "claude", "model": "", "mode": "", "max_running": 3,
+              "archive_min": 60},     # 自动建的会话闲置几分钟就归档，来新消息自动叫醒；0 = 不归档
     "workspace": "",            # agent 的工作目录；空 = 仓库往上两级
     "signature": "",            # 空 = 「<名字> AI」
 

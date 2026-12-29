@@ -21,6 +21,9 @@ def put(st, req, kind, text, key=None, reply_to=None):
     return t
 
 
+WOKEN = "（你闲置后被自动归档，现在叫回来接着做。这期间规则可能改过：先重读工作区的 AGENTS.md、FameexPM 的 SKILL.md 和当前阶段那一份，再看自己的笔记。）\n\n"
+
+
 class Pump:
     def __init__(self, cfg, st, agents, prompt_for, alert):
         self.cfg, self.st, self.ag, self.prompt_for, self.alert = cfg, st, agents, prompt_for, alert
@@ -67,6 +70,10 @@ class Pump:
             if t in q:
                 q[t].update(kv)
 
+    def _unpark(self, r):
+        with self.st.edit("parked") as d:
+            d.pop(r, None)
+
     def _drop(self, t):
         with self.st.edit("queue") as q:
             q.pop(t, None)
@@ -75,8 +82,21 @@ class Pump:
         r, d = m["req"], self.cfg["deliver"]
         body = "%s\n\n（网关消息编号 %s：处理过同一编号的就忽略。）" % (m["text"].replace("\0", ""), t)
         try:
-            a = live.get(r)
-            if not a:
+            a, old = live.get(r), self.st.read("parked").get(r)
+            if not a and old:                               # 闲置归档的：叫醒原来那个，之前聊的都在
+                try:
+                    self.ag.send(old, WOKEN + body)
+                except PaseoDown:
+                    raise
+                except AgentError:
+                    self._unpark(r)                         # 叫不醒，下次重试就新建
+                    raise
+                self._unpark(r)
+                aid = old
+                if self.ag.confirm(aid, t) in ("missing", "failed"):
+                    raise AgentError("叫醒了，但没在它的时间线里看到")
+                live[r] = {"id": aid, "status": "running"}
+            elif not a:
                 title, prompt = self.prompt_for(r)
                 aid = self.ag.create(r, title, prompt + "\n\n---\n\n# 第一件事\n\n" + body)
                 live[r] = {"id": aid, "status": "running"}

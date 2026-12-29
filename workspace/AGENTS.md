@@ -40,6 +40,7 @@
 - 写入报「不确定」时，先读回来看，不直接重写。
 - 网页只用 `playwright-cli -s=<需求号> …`，用完立刻 `close`，不关别的会话。做法见 `skills/FameexPM/reference/web.md`。
 - App 只用 `agent-device`，设备用 `pm.py device take` 拿，用完 `device release`。做法见 `skills/FameexPM/reference/app.md`。
+- **验收时遇到滑块、点图标这类验证，一律自己过**：TEST、PRE、生产都一样，网页和 App 都一样。不找产品、不通知、不弹窗口，直接给验收结果。只限自家网站和 App、用测试账号。过不去的如实写哪里没验到，不算通过。做法见 `skills/FameexPM/reference/web.md` 的「登录」。
 - 数据从 PostHog 查：`pm.py data`，只查不改。
 - 金额、比例、精度、天数写脚本算，把脚本和输入留在需求目录。
 

@@ -1445,6 +1445,16 @@ def t_prompts_and_docs():
                 assert os.path.exists(os.path.join(d, link)), link
 
 
+def t_captcha_self_pass():
+    """验收遇到验证自己过，是整个项目的规矩：每个入口都要写着，三个环境都算。"""
+    for f in ("workspace/AGENTS.md", "prompts/agent_init.md", "skills/FameexPM/reference/web.md"):
+        rows = [x for x in open(os.path.join(ROOT, f), encoding="utf-8").read().splitlines() if "点图标" in x]
+        assert any("自己过" in x and "TEST、PRE、生产" in x for x in rows), f
+    for f in ("stages/08-accept.md", "stages/09-release.md", "reference/app.md"):
+        rows = [x for x in open(os.path.join(ROOT, "skills/FameexPM", f), encoding="utf-8").read().splitlines() if "点图标" in x]
+        assert any("自己过" in x and "不找产品" in x for x in rows), f
+
+
 def main():
     want, bad, n = sys.argv[1] if len(sys.argv) > 1 else "", 0, 0
     for name, f in list(globals().items()):

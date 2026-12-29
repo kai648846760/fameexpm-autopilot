@@ -7,6 +7,7 @@
 3. **先走一遍**：确认 PRE 已经发好、测试测完了再走。Web 和 H5 用 `playwright-cli`，照 [../reference/web.md](../reference/web.md)。App 用 `agent-device`，用哪台由 `pm.py device take` 按配置挑（可能只用无头模拟器，不碰产品的手机），照 [../reference/app.md](../reference/app.md)。每条截图。埋点按 [../reference/data.md](../reference/data.md) 最后一节查。
    - 和 PRD 一样：备注写「助理走过，一致」，附截图。
    - 不一样：红框标出来，写「PRD 第几节写的是…，现在是…」。
+   - 遇到滑块、点图标验证：自己过，不找产品、不通知。
    - 走不了的：写为什么走不了，不算通过。
    「是否验收通过」那一列留空，由产品填。
 4. **给产品**：不一样的先列；再列 3–5 个必须他亲手看的（钱、主流程、文案、体验）；附文档链接、入口和账号。

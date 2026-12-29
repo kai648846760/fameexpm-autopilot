@@ -26,8 +26,8 @@ from pm.talk import Talk
 
 log = logging.getLogger("fpm")
 EVENTS = "im.message.receive_v1,drive.notice.comment_add_v1,minutes.minute.generated_v1"
-# 绕过 pm.py 直接往外写的命令：agent 不该用，发现了告诉使用者
-BYPASS_RE = re.compile(r"user-lark-cli\b(?:\s+--?\S+(?:\s+\S+)?)*?\s+(?:im\s+(?:send|reply|card|card-json|urgent|forward|merge-forward|edit|delete|\+messages-\w+)|"
+# 绕过 pm.py 直接往外写的命令：agent 不该用，发现了告诉使用者。名字像、其实只读的（card-read、+messages-mget）不算
+BYPASS_RE = re.compile(r"user-lark-cli\b(?:\s+--?\S+(?:\s+\S+)?)*?\s+(?:im\s+(?:send|reply|card(?!-read\b)|urgent(?!-status\b)|forward|merge-forward|edit|delete|\+messages-(?!(?:mget|search|read-status|resources-download)\b)\w+)|"
                        r"group\s+(?:post|topic|dissolve|remove-members)|(?:docs|drive)\s+\+?(?:comment-(?:add|reply)|add-(?:comment|reply)|reply-(?:add|update))\b|mail\s+(?:send|reply|reply-all|forward|send-draft)|"
                        r"task\s+comment\b|base\s+(?:update|add|delete-record))\b")
 # 只是提到、不会执行的文字，查之前先去掉：看帮助、搜索的关键词、写进笔记的内容。拿不准的一律留着照查

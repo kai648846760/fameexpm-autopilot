@@ -819,6 +819,30 @@ def t_audit_bypass():
         assert BYPASS_RE.search(c), c
 
 
+def t_bypass_reads_ok():
+    """名字像发消息、其实只读的，不能把助理停下来。"""
+    for c in ("im card-read 1", "im +messages-mget --message-ids 1", "im +messages-search --query a", "im +messages-read-status --message-ids 1",
+              "im +messages-resources-download --message-id 1", "im urgent-status 1"):
+        assert not bypass("user-lark-cli " + c), c
+    for c in ("im card 1 x", "im card-json self {}", "im urgent 1 2 --yes", "im +messages-send --chat-id 1", "im +messages-reply --message-id 1", "im +messages-edit 1",
+              "im forward-thread 1 2", "im card-read 1; user-lark-cli im send 1 x"):
+        assert bypass("user-lark-cli " + c), c
+
+
+def t_paused_tells_owner():
+    """停着的需求，他来说话要马上告诉他停着；回「继续」就恢复，攒下的照样送。"""
+    g, lk, ag = world()
+    with g.st.edit("pause") as p:
+        p["reqs"] = ["PR-01001"]
+    g.event(msg("#PR-01001 这个处理了么")); g.pump.run()
+    c = lk.cards[-1]
+    assert "停着" in c["title"] and c["reply_to"] and not ag.got
+    g.event(msg("继续", parent=c["id"])); g.pump.run()
+    assert not g.st.read("pause")["reqs"] and "接着跟" in lk.cards[-1]["title"] and "这个处理了么" in ag.got[0][1]
+    n = len(lk.cards); g.event(msg("继续", parent=c["id"]))                 # 没停着时，「继续」是对助理说的话
+    assert len(lk.cards) == n and any("继续" in m["text"] for m in g.st.read("queue").values())
+
+
 def item(**kv):
     return dict({"title": "复验只私聊", "kind": "规则", "size": "小", "why": "a", "cause": "b", "do": "c", "gain": "d", "risk": "没有"}, **kv)
 

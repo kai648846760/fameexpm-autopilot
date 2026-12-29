@@ -67,7 +67,20 @@ class Router:
                 return queue.put(self.st, req, "owner", got, reply_to=reply_to)
             text = "（对草稿 %s 的修改意见，改好重新 send）%s" % (draft, text)
         more = "\n（带了 %d 张图 / 文件：user-lark-cli im download %s）" % (images, mid) if images and mid else ""
-        return queue.put(self.st, req, "owner", "产品本人说：\n%s%s" % (text, more), key=mid, reply_to=reply_to)
+        t = queue.put(self.st, req, "owner", "产品本人说：\n%s%s" % (text, more), key=mid, reply_to=reply_to)
+        if self.paused(req):
+            self.say_paused(req, reply_to)
+        return t
+
+    def paused(self, req):
+        return req in (self.st.read("pause").get("reqs") or [])
+
+    def say_paused(self, req, reply_to):
+        """停着的时候他来说话：马上告诉他停着，不能只收下不吭声。"""
+        if reply_to:
+            self.talk.card("%s 停着，这句还没处理" % req, "**回「继续」就接着跟**\n你说的都留着，恢复后一起处理。", "orange", reply_to=reply_to, req=req)
+        else:
+            self.talk.board.say(req, "%s 停着，这句还没处理。回「继续」就接着跟，你说的都留着。" % req)
 
     def note(self, req, text):
         """告诉 agent 一声，不用它回。"""
@@ -90,7 +103,8 @@ class Router:
         cmd = CMD_RE.match(text)
         if cmd and cmd.group(1) in ("发", "不发") and self.go(cmd.group(1), cmd.group(2).strip(), mid, root, hashed, float(m.get("createTime") or time.time())):
             return True
-        if cmd and (hashed or cmd.group(1) in ("状态", "帮助") or cmd.group(1) in ("全天", "工作时间") and not cmd.group(2) and root.get("req")) and not root.get("draft"):
+        if cmd and (hashed or cmd.group(1) in ("状态", "帮助") or cmd.group(1) in ("全天", "工作时间") and not cmd.group(2) and root.get("req")
+                    or cmd.group(1) == "继续" and not cmd.group(2) and self.paused(root.get("req"))) and not root.get("draft"):
             self.command(cmd.group(1), cmd.group(2).strip(), mid, root.get("req"))
         elif root.get("req"):
             self.owner(root["req"], text or "（见附件）", mid, root.get("ask"), root.get("draft"), mid, img, root.get("review") or ())

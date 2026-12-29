@@ -14,7 +14,7 @@ playwright-cli -s=$S screenshot --filename=$D/evidence/01_开仓默认值.png
 playwright-cli -s=$S close
 ```
 
-- `web.headed` 是 true 时，`open` 后面加 `--headed`，产品能看着点。
+- **一律后台无界面跑**：`open` 不加 `--headed`，不弹窗口、不抢产品的鼠标键盘。只有 `web.headed` 是 true（产品自己打开的）才加。
 - 每次点击、跳转、刷新后重新 `snapshot`，旧编号会失效。页面大就用 `find 文字`。
 - H5 用 `open --device "iphone 15"`，另开一个会话名（`PR-01234-h5`）。
 - 多语言：切语言后再截一张，重点看有没有露出英文或词条编号。
@@ -29,8 +29,8 @@ playwright-cli -s=$S state-load product_task/.auth/pre.json      # 用，load �
 ```
 
 - PRE 现货后台不用要账号，看下面「PRE 现货后台」。
-- 没有账号就问产品要，或请产品自己登录：加 `--headed` 打开，等产品登完再存。
-- 要验证码、滑块时请产品来，不绕过。`product_task/.auth/` 里的文件不外传、不贴进文档。
+- 没有账号就用 `say --ask` 问产品要测试账号，不弹窗口让产品登录。
+- 要验证码、滑块时不绕过，也不直接弹窗口：先用 `say --ask` 说清卡在哪、要产品做什么，约好时间。产品同意了，那一次才加 `--headed`，登完存下状态就关掉，后面照旧无界面跑。`product_task/.auth/` 里的文件不外传、不贴进文档。
 - 生产环境只看不写：不下单、不提币、不改设置。
 
 - 登录连错 2 次就停，先查原因（看接口返回、问清账号格式），不请产品反复点、反复给验证码。

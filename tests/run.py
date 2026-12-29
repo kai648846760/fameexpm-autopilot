@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 
@@ -63,9 +64,11 @@ class FakeLark:
     def urgent(self, mid, uid): self._chk("urgent"); self.urgents.append(mid)
     def react(self, mid, e): self.reacts.append(mid)
 
-    def send(self, text, chat=None, user=None, reply_to=None, key=None):
+    def chat_of(self, mid): self._chk("chat_of"); return "77" if mid == "p2p-msg" else GROUP
+
+    def send(self, text, chat=None, user=None, reply_to=None, key=None, thread=False):
         self._chk("send")
-        self.sent.append({"text": text, "chat": chat, "user": user, "reply_to": reply_to})
+        self.sent.append({"text": text, "chat": chat, "user": user, "reply_to": reply_to, "thread": thread})
         return self._id(), chat or "p2p-%s" % user
 
     def rows(self, base, table, flt, select, limit=3000):
@@ -708,8 +711,44 @@ def t_reconcile():
     now = time.time()
     h = lambda i, x, t: {"id": i, "chatId": SELF, "fromId": ME, "typeName": "TEXT", "text": x, "createTime": t}       # noqa: E731
     lk.msgs[SELF] = [h("81", "#PR-01001 断线时说的", now - 300), h("82", "#PR-01001 太早了", now - 90000)]
-    g.reconcile(); g.reconcile()
+    def fill():
+        g.reconcile(); g.gap.join(5)
+        while not g.inbox.empty():
+            g.event(g.inbox.get())
+    fill(); fill()
     assert len(g.st.read("queue")) == 1
+
+
+def t_reconcile_not_blocking():
+    """补漏读得再慢，也不挡着处理刚来的消息；没读完又断线的，读完要再补一轮。"""
+    g, lk, ag = world()
+    go = threading.Event()
+    lk.messages = lambda *a, **k: go.wait(5) and []
+    t = time.time(); g.every("reconcile", 900, g.reconcile, t)
+    g.event(msg("#PR-01001 改")); g.pump.run()
+    assert time.time() - t < 2 and g.gap.is_alive() and len(ag.got) == 1
+    first = g.gap; g.timers.pop("reconcile"); g.every("reconcile", 900, g.reconcile, t)
+    assert g.gap is first and "reconcile" not in g.timers
+    go.set(); first.join(5)
+    g.every("reconcile", 900, g.reconcile, t); assert g.gap is not first
+    g.gap.join(5)
+    def expired(*a, **k): raise AuthError("登录过期")
+    lk.messages = expired
+    g.reconcile(); g.gap.join(5)
+    try:
+        g.event(g.inbox.get(timeout=1)); assert False, "登录失效要交给主循环"
+    except AuthError:
+        pass
+
+
+def t_say_todo():
+    """普通进度只进看板；要他马上动手的发 Send me 并加急。"""
+    g, lk, ag = world()
+    n, u = len(lk.cards), len(lk.urgents)
+    assert "--todo" in g.talk.say("PR-01001", "PRD 3.2 补好了") and len(lk.cards) == n
+    g.talk.on = lambda req=None: True
+    assert "Send me" in g.talk.say("PR-01001", "提测演示 14:00 开始了，请进会", todo=True)
+    assert len(lk.cards) == n + 1 and lk.urgents[u:] == [lk.cards[-1]["id"]]
 
 
 # ================================ 送达
@@ -1268,6 +1307,18 @@ def t_report():
     out = update.report(settings.load(), st, os.path.join(TMP.name, "r.txt"))
     s = open(out, encoding="utf-8").read()
     assert "聊天原文" not in s and "排队：1 条" in s and oct(os.stat(out).st_mode)[-3:] == "600"
+
+
+def t_reply_in_thread():
+    g, lk, ag = world()
+    with g.st.edit("chat_types") as d:
+        d.update({GROUP: "group", "77": "p2p"})
+    s = lambda t, **k: (g.talk._out(dict({"req": "PR-01001", "text": t}, **k)), lk.sent[-1]["thread"])[1]   # noqa: E731
+    assert s("旧仓位不动。", reply_to="5") is True                    # 群里的提问：回进话题
+    assert s("旧仓位不动，按老算法。", reply_to="p2p-msg") is False    # 私聊：照常引用
+    assert s("旧仓位规则补进 PRD 了。", chat=GROUP) is False
+    lk.fail["chat_of"] = LarkError("查不到")
+    assert s("旧仓位先不动。", reply_to="6") is True
 
 
 def t_flowchart():

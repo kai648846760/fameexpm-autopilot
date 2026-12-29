@@ -116,8 +116,8 @@ class Talk:
                 return (self.st.read(box).get(meta[key]) or {}).get("state") == "open"
         return True
 
-    def say(self, req, text, ask=False, options=(), title="", color=None, replace=(), images=()):
-        """→ 说明写到了哪。ask = 要使用者拍板。images = [(说明, 路径)]"""
+    def say(self, req, text, ask=False, options=(), title="", color=None, replace=(), images=(), todo=False):
+        """→ 说明写到了哪。ask = 要使用者拍板；todo = 不用选，但要他马上动手（进会、别点确认），也发 Send me 并加急。都不是的只写看板。images = [(说明, 路径)]"""
         text, options = text.strip(), [OPT_RE.sub("", o).strip() for o in options]
         if options and re.search(r"^[ \t]*A[.、:：)）]", text, re.M):
             raise Refused(REWRITE, "没发，先改：\n- 正文里又写了一遍选项。选项只写在 --option 里，字母会自动加；每个选项把后果也写上")
@@ -148,9 +148,9 @@ class Talk:
         done = []
         if req != "POOL" and self.board.say(req, full + foot):
             done.append("任务评论")
-        if ask or waiting or images or req == "POOL" or not done:
+        if ask or todo or waiting or images or req == "POOL" or not done:
             body = "%s%s%s%s" % (T.bold(first), "\n" + rest if rest else "", "\n\n截图在这张卡片下面，%d 张。" % len(images) if images else "", foot)
-            mid = self.card(head, body, color or ("orange" if ask else "blue"), reply_to=(waiting or {}).get("reply_to"), urgent=ask, **meta)
+            mid = self.card(head, body, color or ("orange" if ask or todo else "blue"), reply_to=(waiting or {}).get("reply_to"), urgent=ask or todo, **meta)
             done.append("Send me")
             lost = self.pics(mid, images, **meta)
             if lost:
@@ -162,7 +162,7 @@ class Talk:
             self.board.wait(req, self.wait_text(req))
         elif req != "POOL":
             self.board.progress(req, T.visible(first), self.wait_text(req))
-        return "已写到%s%s" % ("、".join(done), "，编号 %s" % aid if aid else "")
+        return "已写到%s%s" % ("、".join(done), "，编号 %s" % aid if aid else "" if "任务评论" != "、".join(done) else "。只在看板上，他不会收到提醒；这条要他马上动手的话，加 --todo 再说一次")
 
     # ---- 收掉过时的选择题、草稿
     @staticmethod
@@ -397,6 +397,28 @@ class Talk:
             return "草稿 %s 产品同意了，已经发出" % did
         return "草稿 %s 产品说不发，作废了" % did if no else None
 
+    def chat_type(self, chat):
+        t = (self.st.read("chats").get(chat) or {}).get("type") or self.st.read("chat_types").get(chat)
+        if not t:
+            try:
+                t = "p2p" if str(self.lark.read("im", "chat", chat).get("typeName") or "").upper() == "P2P" else "group"
+            except LarkError:
+                return "group"
+            with self.st.edit("chat_types") as d:
+                d[chat] = t
+        return t
+
+    def in_group(self, mid):
+        """回的是群里的消息，就要回进话题；私聊照常引用。查不到当成群。"""
+        if not mid:
+            return False
+        try:
+            return self.chat_type(self.lark.chat_of(mid)) != "p2p"
+        except AuthError:
+            raise
+        except LarkError:
+            return True
+
     def _out(self, d):
         key = hashlib.sha1(("%s|%s|%s|%s" % (d["req"], d.get("chat") or d.get("user"), d.get("reply_to") or d.get("comment"), d["text"])).encode()).hexdigest()[:24]
         if d.get("comment"):
@@ -404,7 +426,7 @@ class Talk:
             self.st.log("outbox", dict(d, mid=rid))
             return rid
         text = T.IMG_RE.sub(lambda m: "![%s](<%s>)" % (m[1], self.find(m[2]) or m[2]), d["text"])      # 草稿由网关代发，目录和写的时候不一样
-        mid, chat = self.lark.send("%s\n（%s）" % (text, self.sig), d.get("chat"), d.get("user"), d.get("reply_to"), key)
+        mid, chat = self.lark.send("%s\n（%s）" % (text, self.sig), d.get("chat"), d.get("user"), d.get("reply_to"), key, thread=self.in_group(d.get("reply_to")))
         self.st.mine(mid, kind="out", req=d["req"], chat=chat)
         self.st.log("outbox", dict(d, mid=mid, chat=chat))
         if chat:

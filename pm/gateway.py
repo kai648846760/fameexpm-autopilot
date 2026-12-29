@@ -64,7 +64,7 @@ STAGE_DO = {
     "产品设计中": "按第 3 步写 PRD：先把没定的规则一次问清，再起草、自查。",
     "UI设计中": "按第 4 步跟设计：设计任务建了没有、设计稿和 PRD 对不对得上。",
     "待评审": "按第 5 步备评审：先对 PRD 跑一遍自查清单，缺口列给产品，再备邀请和群里的材料。",
-    "待排期": "评审过了：Todo 清完没有、PRD 的评审记录和变更日志补上没有。",
+    "待排期": "评审过了，按第 5 步「会后」：先看需求群里发过「评审完成」没有，没发就现在起草（评审视频、prd、请排期、@ 参会的人）；再看 Todo 清完没有、PRD 的评审记录和变更日志补上没有。",
     "研发中": "按第 6 步：盯需求群里问产品的问题。",
     "待测试": "按第 7 步：准备演示要看的重点，收测试的待确认项。",
     "TEST测试中": "按第 7 步：收测试的待确认项和遗留 Bug，一次给产品定。",
@@ -90,7 +90,7 @@ class Gateway:
         self.lark = lark or Lark(self.cfg["tools"]["lark"])
         self.ag = agents or Agents(self.cfg)
         self.inbox, self.proc, self.timers, self.reqs = Queue(), None, {}, {}
-        self.connected, self.ready = 0.0, False
+        self.connected, self.ready, self.gap = 0.0, False, None      # gap：正在后台补漏的线程
         self.broken = {}                # 哪一步连着失败 → {"since", "n", "why", "told"}
 
     # ================================ 开工
@@ -352,9 +352,12 @@ class Gateway:
             log.info("watch %s", line.strip()[:200])
 
     def event(self, e):
+        if isinstance(e, Exception):                        # 后台线程交过来的
+            raise e
         t = e.get("type", "")
         if t == "im.message.receive_v1":
-            self.message(e)
+            if self.message(e) and e.get("gap"):
+                log.info("补漏：补上 1 条 %s", e["messageId"])
         elif t.startswith(("drive.", "minutes.")):
             self.router.notice(e)
 
@@ -377,26 +380,39 @@ class Gateway:
         return got
 
     def reconcile(self):
-        """补漏：长连接断开、重启期间的消息。"""
+        """补漏：长连接断开、重启期间的消息。上百个对话读一遍要一两分钟，放后台读，读到的交给主循环，不挡着收消息。"""
+        if self.gap and self.gap.is_alive():
+            self.timers.pop("reconcile", None)              # 上一轮还没读完：读完马上再来一轮，刚断开的那段不能漏
+            return
         since = self.st.read("health").get("alive") or time.time() - 600
         since = max(since - 1200, time.time() - self.cfg["poll"]["max_age_hours"] * 3600)
-        n = 0
-        for chat in [self.self_id] + list(self.st.read("chats")):
-            try:
-                msgs = self.lark.messages(chat, 100, since)
-            except AuthError:
-                raise
-            except LarkError as e:
-                log.warning("补漏 %s：%s", chat, e)
-                continue
-            for h in sorted(msgs, key=lambda x: x["createTime"]):
-                if h.get("deleted") or h["createTime"] < (self.st.read("identity").get("installed") or 0):
+        self.gap = threading.Thread(target=self._fill, args=(since, [self.self_id] + list(self.st.read("chats"))), daemon=True)
+        self.gap.start()
+
+    def _fill(self, since, chats):
+        """后台线程：只读，不处理。处理都在主循环里，免得两边同时改。"""
+        t = time.time()
+        try:
+            for chat in chats:
+                try:
+                    msgs = self.lark.messages(chat, 100, since)
+                except AuthError as e:
+                    self.inbox.put(e)                       # 登录失效由主循环提醒
+                    return
+                except LarkError as e:
+                    log.warning("补漏 %s：%s", chat, e)
                     continue
-                n += bool(self.message({"messageId": h["id"], "chatId": h["chatId"], "fromId": h["fromId"], "msgType": h["typeName"], "text": h.get("text"),
-                                        "createTime": h["createTime"], "rootId": h.get("rootId"), "parentId": h.get("parentId"),
-                                        "atUserIds": h.get("atUserIds") or []}))
-        if n:
-            log.info("补漏：补上 %d 条", n)
+                seen, installed = self.st.read("seen"), self.st.read("identity").get("installed") or 0
+                for h in sorted(msgs, key=lambda x: x["createTime"]):
+                    if h.get("deleted") or h["createTime"] < installed or str(h["id"]) in seen:
+                        continue
+                    self.inbox.put({"type": "im.message.receive_v1", "gap": True, "messageId": h["id"], "chatId": h["chatId"], "fromId": h["fromId"],
+                                    "msgType": h["typeName"], "text": h.get("text"), "createTime": h["createTime"], "rootId": h.get("rootId"),
+                                    "parentId": h.get("parentId"), "atUserIds": h.get("atUserIds") or []})
+        except Exception as e:  # noqa: BLE001  下一轮再补
+            log.exception("补漏出错：%s", e)
+        if time.time() - t > 15:
+            log.info("补漏在后台读了 %.0f 秒", time.time() - t)
 
     # ================================ 定时的
     def wakes(self):

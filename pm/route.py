@@ -324,15 +324,7 @@ class Router:
                 d.pop(chat, None)
 
     def _type(self, chat):
-        t = (self.st.read("chats").get(chat) or {}).get("type") or self.st.read("chat_types").get(chat)
-        if not t:
-            try:
-                t = "p2p" if str(self.lark.read("im", "chat", chat).get("typeName") or "").upper() == "P2P" else "group"
-            except LarkError:
-                return "group"
-            with self.st.edit("chat_types") as d:
-                d[chat] = t
-        return t
+        return self.talk.chat_type(chat)
 
     def flush(self, now=None, force=False):
         """攒够安静时间的转给 agent。群里没人问到产品的只记着，不叫醒谁。"""

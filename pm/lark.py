@@ -115,9 +115,15 @@ class Lark:
     def unreact(self, mid, emoji):
         return self.write("im", "unreact", mid, emoji)
 
-    def send(self, text, chat=None, user=None, reply_to=None, key=None):
+    def chat_of(self, mid):
+        """这条消息在哪个对话里。"""
+        got = self.read("im", "msg", "--message-ids", mid, "--no-reactions").get("messages") or [{}]
+        return str(got[0].get("chatId") or "")
+
+    def send(self, text, chat=None, user=None, reply_to=None, key=None, thread=False):
+        """thread：回进那条消息的话题里。不加的话，回话题的第一条会变成主聊天里的引用。"""
         if reply_to:
-            a = ["im", "reply", reply_to, "--markdown", "-"]
+            a = ["im", "reply", reply_to, "--markdown", "-"] + (["--in-thread"] if thread else [])
         elif user:
             a = ["im", "send", "--user", user, "--markdown", "-"]
         else:

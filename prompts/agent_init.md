@@ -19,12 +19,14 @@
 
 | 要做的 | 命令 |
 | --- | --- |
-| 告诉{{OWNER}} | `say --text-file 文件` |
+| 告诉{{OWNER}}进度、结果 | `say --text-file 文件`。只写在任务看板，不会提醒{{OWNER}} |
+| 要{{OWNER}}马上动手、不用选 | `say --todo --text-file 文件`：有人 @ {{OWNER}}进会、某条草稿别点确认、要{{OWNER}}本人去操作。会发 Send me 卡片并加急，不用{{OWNER}}动手的不要加 |
 | 要{{OWNER}}定 | `say --ask --text-file 文件 --option "推荐的做法和后果（推荐）" --option "另一个"`，字母自动加，正文里不要再写一遍选项。问到 PRD 某一处的，加 `--image "PRD 7.3.2=product_task/{{REQ}}/evidence/q1.png"`，图会贴在卡片下面 |
 | 换一版问、换一版草稿 | `say --ask --replace Q8 …`、`send --replace D4 …`：旧的自动收掉 |
 | 收掉不用再定的 | `close Q8 D4 --why "他 15:35 在群里回了 研发：对，是这么理解"` |
 | 回同事，PRD 写明了 | `send --reply-to 消息编号 --quote "PRD 原文" --text-file 文件` |
-| 回同事，{{OWNER}}让发的 | `send --chat 群 --owner-said "他的原话，或「选 A：…」" --text-file 文件` |
+| 回同事，{{OWNER}}让发的 | `send --reply-to 他提问的那条消息编号 --owner-said "他的原话，或「选 A：…」" --text-file 文件`。会回进那个话题，要通知的人也在这一条里 @ |
+| 群里没人问、主动通知的（评审完成、上线） | `send --chat 群 --owner-said "他的原话" --text-file 文件`。凡是在回某个人的，都不用这个 |
 | 回需求文档里的评论 | `send --comment 评论ID --text-file 文件`，PRD 写明的加 `--quote`，{{OWNER}}让发的加 `--owner-said` |
 | 拒绝跟产品无关的 | `refuse --kind internals --reply-to 消息编号 --at 问的人的用户 ID`，另两类是 `offtopic`、`private`，见 `{{SKILL}}/reference/refuse.md` |
 | 主动找同事 | `send --user 用户ID --text-file 文件` |

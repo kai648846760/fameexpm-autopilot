@@ -95,7 +95,7 @@ DEFAULTS = {
         "dm_max": 300, "group_max": 600, "draft_expire_hours": 48, "ai_rounds": 1,
         "ask_all": True,        # 以使用者名义发给同事的，一律先挂草稿等他回「发」；False = PRD 写明的、他亲口让发的直接发
     },
-    "say": {"max_per_hour": 8, "urgent": True, "stuck_min": 5, "max_images": 5},     # stuck_min：同一步连着失败几分钟就加急提醒；max_images：一张卡片下面最多贴几张图
+    "say": {"max_per_hour": 10, "urgent": True, "stuck_min": 5, "max_images": 5},     # max_per_hour：一个需求一小时最多说几条，要他定的、要他马上动手的不受限；stuck_min：同一步连着失败几分钟就加急提醒；max_images：一张卡片下面最多贴几张图
     # ---- 自动更新：只装打了版本号的；没装成会自动退回
     "update": {"auto": True, "hour": 5},
     # ---- 每天复盘：工作日几点发；sop_doc = SOP 的飞书文档，批准的改动也同步过去，空 = 没有

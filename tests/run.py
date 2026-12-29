@@ -806,6 +806,22 @@ def t_reconcile_not_blocking():
         pass
 
 
+def t_say_limit():
+    """一小时说满了：普通进展拦下，要他马上动手的、要他定的照发。"""
+    g, lk, ag = world()
+    top = g.cfg["say"]["max_per_hour"]
+    assert top == 10
+    for i in range(top):
+        g.talk.say("PR-01001", "第 %d 处补好了" % (i + 1))
+    try:
+        g.talk.say("PR-01001", "又补好一处")
+        assert False, "说满了还能发普通进展"
+    except Refused as e:
+        assert "太多" in str(e)
+    assert "Send me" in g.talk.say("PR-01001", "请把新收到的验证码回给我", todo=True)
+    assert "Send me" in g.talk.say("PR-01001", "旧仓位怎么算？", ask=True, options=["按老的", "按新的"])
+
+
 def t_say_todo():
     """普通进度只进看板；要他马上动手的发 Send me 并加急。"""
     g, lk, ag = world()

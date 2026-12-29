@@ -134,7 +134,7 @@ class Talk:
             raise Refused(REWRITE, "一张卡片最多带 %d 张图，只留要他看的那几处" % self.cfg["say"]["max_images"])
         images = self.images(images)
         waiting = self.unanswered(req)
-        if not waiting and not ask and sum(x["req"] == req for x in self.st.tail("said", time.time() - 3600)) >= self.cfg["say"]["max_per_hour"]:
+        if not (waiting or ask or todo) and sum(x["req"] == req for x in self.st.tail("said", time.time() - 3600)) >= self.cfg["say"]["max_per_hour"]:
             raise Refused(FAIL, "一小时里说得太多了，攒成一条再说")
         aid, meta = "", {"req": req}
         if ask:

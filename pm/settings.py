@@ -85,7 +85,7 @@ DEFAULTS = {
         "backlog": ["待调研", "已挂起", ""],
         "done": ["已上线", "APP已发版", "已交付", "已取消"],
     },
-    "poll": {"pool_sec": 300, "reconcile_sec": 900, "groups_sec": 3600, "max_age_hours": 24},
+    "poll": {"pool_sec": 300, "reconcile_sec": 900, "catchup_sec": 60, "doc_comments_sec": 300, "groups_sec": 3600, "max_age_hours": 24},
     # ---- 消息安静多久再转给 agent
     "quiet": {"self_sec": 2, "direct_sec": 5, "group_sec": 30, "max_hold_sec": 120},
     "deliver": {"backoff_sec": [30, 60, 120, 300, 600], "give_up_hours": 6, "nudge_min": 3, "alert_min": 20},

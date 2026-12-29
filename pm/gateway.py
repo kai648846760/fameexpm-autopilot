@@ -83,6 +83,12 @@ def notify_mac(title, body):
                     "-e", "end run", title, body], capture_output=True)
 
 
+def as_event(h):
+    """读历史、搜索拿到的一条 → 和长连接推来的一样的格式。"""
+    return {"type": "im.message.receive_v1", "gap": True, "messageId": h["id"], "chatId": h["chatId"], "fromId": h["fromId"], "msgType": h["typeName"], "text": h.get("text"),
+            "createTime": h["createTime"], "rootId": h.get("rootId"), "parentId": h.get("parentId"), "atUserIds": h.get("atUserIds") or []}
+
+
 class Gateway:
     def __init__(self, cfg=None, lark=None, agents=None, st=None):
         self.cfg = cfg or settings.load()
@@ -91,6 +97,7 @@ class Gateway:
         self.ag = agents or Agents(self.cfg)
         self.inbox, self.proc, self.timers, self.reqs = Queue(), None, {}, {}
         self.connected, self.ready, self.gap = 0.0, False, None      # gap：正在后台补漏的线程
+        self.jobs = {}                  # 其他在后台读的：名字 → 线程
         self.broken = {}                # 哪一步连着失败 → {"since", "n", "why", "told"}
 
     # ================================ 开工
@@ -358,7 +365,12 @@ class Gateway:
         if t == "im.message.receive_v1":
             if self.message(e) and e.get("gap"):
                 log.info("补漏：补上 1 条 %s", e["messageId"])
-        elif t.startswith(("drive.", "minutes.")):
+        elif t == "catchup.done":
+            with self.st.edit("health") as h:
+                h["caught"] = e["at"]
+        elif t.startswith("drive."):
+            self.doc_comment(e)
+        elif t.startswith("minutes."):
             self.router.notice(e)
 
     def message(self, m):
@@ -374,8 +386,8 @@ class Gateway:
             got = self.router.incoming(m)
         with self.st.edit("seen") as d:
             d[mid] = time.time()
-            if len(d) > 5000:
-                for k in sorted(d, key=d.get)[:1500]:
+            if len(d) > 20000:                              # 大约一天的量：补漏会往回看，删早了会重复处理
+                for k in sorted(d, key=d.get)[:5000]:
                     del d[k]
         return got
 
@@ -406,13 +418,86 @@ class Gateway:
                 for h in sorted(msgs, key=lambda x: x["createTime"]):
                     if h.get("deleted") or h["createTime"] < installed or str(h["id"]) in seen:
                         continue
-                    self.inbox.put({"type": "im.message.receive_v1", "gap": True, "messageId": h["id"], "chatId": h["chatId"], "fromId": h["fromId"],
-                                    "msgType": h["typeName"], "text": h.get("text"), "createTime": h["createTime"], "rootId": h.get("rootId"),
-                                    "parentId": h.get("parentId"), "atUserIds": h.get("atUserIds") or []})
+                    self.inbox.put(as_event(h))
         except Exception as e:  # noqa: BLE001  下一轮再补
             log.exception("补漏出错：%s", e)
         if time.time() - t > 15:
             log.info("补漏在后台读了 %.0f 秒", time.time() - t)
+
+    # ---- 长连接断开时，话题里的回复、文档评论它不会补，网不稳就会漏：另外主动查
+    def job(self, name, f, *a):
+        """放后台读，上一次没读完就不重复开。读到的都经 inbox 交给主循环。"""
+        if name in self.jobs and self.jobs[name].is_alive():
+            return
+        def go():
+            try:
+                f(*a)
+            except AuthError as e:
+                self.inbox.put(e)
+            except Exception as e:  # noqa: BLE001  网断了之类，下一次接着补
+                log.warning("%s 没读成：%s", name, str(e)[:200])
+        self.jobs[name] = threading.Thread(target=go, daemon=True)
+        self.jobs[name].start()
+
+    def catchup(self):
+        """每分钟搜一次各个群和 @ 我的。从上次搜成的时候往前多搜几分钟：刚发的要过十几秒才搜得到。"""
+        now = time.time()
+        since = max((self.st.read("health").get("caught") or now - 1200) - 180, now - self.cfg["poll"]["max_age_hours"] * 3600)
+        self.job("catchup", self._catchup, now, since, [self.self_id] + list(self.st.read("chats")))
+
+    def _catchup(self, now, since, chats):
+        got = {}
+        for part in [chats[i:i + 100] for i in range(0, len(chats), 100)] + [None]:
+            msgs, more = self.lark.search(since, part)
+            if more:
+                log.warning("搜漏掉的消息：太多没搜完，剩下的靠按会话补漏")
+            got.update({str(m["id"]): m for m in msgs})
+        seen, installed = self.st.read("seen"), self.st.read("identity").get("installed") or 0
+        for i, m in sorted(got.items(), key=lambda x: x[1]["createTime"]):
+            if not m.get("deleted") and m["createTime"] >= installed and i not in seen:
+                self.inbox.put(as_event(m))
+        self.inbox.put({"type": "catchup.done", "at": now})             # 排在消息后面：都处理了才算搜到这里
+
+    def doc_comments(self):
+        """每几分钟读一遍在跟的需求文档的评论。第一次只记时间，以前的不翻出来。"""
+        now, d = time.time(), self.st.read("doc_comments")
+        if not d.get("since"):
+            with self.st.edit("doc_comments") as x:
+                x["since"] = now
+            return
+        docs = {r: x["doc"] for r, x in self.reqs.items() if x.get("doc") and pool.phase(self.cfg, x["status"]) == "active"}
+        self.job("doc_comments", self._doc_comments, now, max(d["since"], now - self.cfg["poll"]["max_age_hours"] * 3600), docs, set(d.get("done") or {}))
+
+    def _doc_comments(self, now, since, docs, done):
+        for r, doc in docs.items():
+            try:
+                cs = self.lark.doc_comments(doc)
+            except AuthError:
+                raise
+            except LarkError as e:
+                log.warning("读 %s 的文档评论：%s", r, e)
+                continue
+            for c in cs:                                    # 刚写的先等推送，过一分半还没来才算漏
+                if since < c["at"] < now - 90 and c["id"] not in done and c["fromId"] != self.me["id"]:
+                    self.inbox.put({"type": "drive.notice.comment_add_v1", "gap": True, "eventId": "doc|" + c["id"], "replyId": c["id"], "commentId": c["cid"], "createTime": c["at"],
+                                    "url": doc, "docToken": self.reqs[r]["doc_token"] if r in self.reqs else "", "fromId": c["fromId"], "fromName": c["author"], "text": c["text"], "quote": c["quote"]})
+
+    def doc_comment(self, e):
+        """推送来的和自己读到的是同一条时，只转一次：推送里没有回复的编号，按哪条评论、谁、什么时候认。"""
+        rid, at = e.get("replyId"), float(e.get("createTime") or time.time())
+        d = self.st.read("doc_comments")
+        dup = any(p[0] == str(e.get("commentId")) and p[1] == str(e.get("fromId")) and abs(p[2] - at) < 5 for p in d.get("pushed") or [])
+        if rid and rid in (d.get("done") or {}):
+            return
+        with self.st.edit("doc_comments") as x:
+            old = time.time() - 2 * self.cfg["poll"]["max_age_hours"] * 3600
+            if rid:
+                x["done"] = dict({k: v for k, v in (x.get("done") or {}).items() if v > old}, **{rid: time.time()})
+            x["pushed"] = [p for p in x.get("pushed") or [] if p[2] > old] + ([] if dup else [[str(e.get("commentId")), str(e.get("fromId")), at]])
+        if dup:
+            return
+        if self.router.notice({k: v for k, v in e.items() if k not in ("gap", "replyId")}) and e.get("gap"):
+            log.info("补漏：补上 1 条文档评论 %s", rid)
 
     # ================================ 定时的
     def wakes(self):
@@ -549,6 +634,8 @@ class Gateway:
         self.every("groups", c["poll"]["groups_sec"], self.find_groups, now)
         self.every("board", c["board"]["sync_sec"], self.sync_board, now)
         self.every("reconcile", c["poll"]["reconcile_sec"], self.reconcile, now)
+        self.every("catchup", c["poll"]["catchup_sec"], self.catchup, now)
+        self.every("doc_comments", c["poll"]["doc_comments_sec"], self.doc_comments, now)
         self.every("audit", 300, self.audit, now)
         self.every("expire", 3600, self.talk.expire, now)
         self.every("update", 600, self.self_update, now)

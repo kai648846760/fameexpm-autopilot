@@ -94,6 +94,18 @@ class Lark:
             a += ["--since", str(int(since)), "--order", "desc"]
         return self.read(*a).get("messages") or []
 
+    def search(self, since, chats=None, limit=500):
+        """这个时间以后的消息，话题里的回复也有（按会话读历史读不到）。不写 chats = 只找 @ 我的。→ (消息, 是不是没读完)"""
+        a = ["im", "search"] + (["--chat", ",".join(chats)] if chats else ["--at-me"])
+        d = self.read(*a, "--since", str(int(since)), "--limit", str(limit), "--no-reactions")
+        return [r["message"] for r in d.get("results") or [] if r.get("message")], bool(d.get("hasMore"))
+
+    def doc_comments(self, doc):
+        """→ [{id, cid, at, fromId, author, text, quote}]，已解决的、删掉的不算。"""
+        d = self.read("docs", "comments", doc, "--json")
+        return [{"id": str(r["id"]), "cid": str(c["id"]), "at": r["createTimestamp"], "fromId": str(r["userId"]), "author": r.get("author") or "", "text": r.get("text") or "",
+                 "quote": (c.get("quote") or "")[:200]} for c in d.get("comments") or [] if not c.get("finished") for r in c.get("commentList") or [] if not r.get("deleted")]
+
     def card(self, title, body, color="blue", note="", reply_to=None, key=None):
         """发卡片给使用者自己。reply_to = 接在哪条下面。"""
         spec = {"title": title[:120], "template": color, "elements": (body if isinstance(body, list) else [body]) + ([{"tag": "note", "content": note}] if note else [])}

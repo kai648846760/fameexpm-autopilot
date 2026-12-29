@@ -56,6 +56,12 @@ class FakeLark:
     def groups(self, k): return [{"chatId": GROUP, "name": "PR-01001 旧仓位 需求群"}] if k == "PR-01001" else []
     def messages(self, chat, limit=30, since=None): return [m for m in self.msgs.get(chat, []) if m["createTime"] >= (since or 0)]
 
+    def search(self, since, chats=None, limit=500):
+        self._chk("search"); self.since = since
+        return [m for m in getattr(self, "found", []) if m["createTime"] >= since and (not chats or m["chatId"] in chats)], False
+
+    def doc_comments(self, doc): self._chk("doc_comments"); return list(getattr(self, "notes", []))
+
     def card(self, title, body, color="blue", note="", reply_to=None, key=None):
         self._chk("card")
         self.cards.append({"id": self._id(), "title": title, "body": body, "color": color, "reply_to": reply_to})
@@ -717,6 +723,48 @@ def t_reconcile():
             g.event(g.inbox.get())
     fill(); fill()
     assert len(g.st.read("queue")) == 1
+
+
+def drain(g, name):
+    g.jobs[name].join(5)
+    while not g.inbox.empty():
+        g.event(g.inbox.get())
+
+
+def t_catchup_threads():
+    """断线期间话题里的回复：搜得到，只转一次；没搜成的下次从原来的地方接着搜。"""
+    g, lk, ag = world()
+    now = time.time()
+    m = {"id": "91", "chatId": GROUP, "fromId": BOB, "typeName": "TEXT", "text": "旧仓位怎么算？", "createTime": now - 200, "rootId": "80", "parentId": "80", "atUserIds": [ME]}
+    lk.found = [m, dict(m, id="92", deleted=True)]
+    g.catchup(); drain(g, "catchup"); g.catchup(); drain(g, "catchup"); g.router.flush(force=True)
+    q = list(g.st.read("queue").values())
+    assert len(q) == 1 and q[0]["kind"] == "colleague" and "旧仓位怎么算" in q[0]["text"]
+    at = g.st.read("health")["caught"]
+    lk.fail["search"] = LarkError("断网"); g.catchup(); drain(g, "catchup")
+    assert g.st.read("health")["caught"] == at
+    with g.st.edit("health") as h:
+        h["caught"] = now - 7200                                         # 断了两小时
+    lk.fail.clear(); g.catchup(); drain(g, "catchup")
+    assert lk.since < now - 7200 and g.st.read("health")["caught"] >= now
+
+
+def t_doc_comment_fallback():
+    """推送漏了的文档评论自己读得到；推送过的、自己写的、刚写的、以前的不重复转。"""
+    g, lk, ag = world()
+    now, tok = time.time(), g.reqs["PR-01001"]["doc_token"]
+    c = lambda i, at, frm=BOB, x="这里不对": {"id": i, "cid": "c" + i, "at": at, "fromId": frm, "author": "乙", "text": x, "quote": "旧仓位"}      # noqa: E731
+    g.doc_comments(); assert g.st.read("doc_comments")["since"] and "doc_comments" not in g.jobs
+    with g.st.edit("doc_comments") as d:
+        d["since"] = now - 1000
+    g.event({"type": "drive.notice.comment_add_v1", "eventId": "e1", "docToken": tok, "commentId": "c1", "fromId": BOB, "createTime": now - 300, "text": "推送来的"})
+    lk.notes = [c("1", now - 300), c("2", now - 200), c("3", now - 200, ME), c("4", now - 10), c("5", now - 2000), c("6", now - 200, x="已改（乙 AI）")]
+    for _ in range(2):
+        g.doc_comments(); drain(g, "doc_comments")
+    q = [m["text"] for m in g.st.read("queue").values()]
+    assert len(q) == 2 and sum("推送来的" in x for x in q) == 1 and sum("c2" in x for x in q) == 1
+    g.event({"type": "drive.notice.comment_add_v1", "eventId": "e2", "docToken": tok, "commentId": "c2", "fromId": BOB, "createTime": now - 200, "text": "来晚了的推送"})
+    assert len(g.st.read("queue")) == 2
 
 
 def t_reconcile_not_blocking():

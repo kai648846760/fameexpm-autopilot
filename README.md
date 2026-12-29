@@ -65,6 +65,8 @@ git clone https://github.com/kai648846760/fameexpm-autopilot.git ~/FameexPM/proj
 - 安卓手机：打开「开发者选项」里的「USB 调试」，插上线，在手机上点允许。
 - iPhone：要装 Xcode，还要苹果开发者签名（`app.ios_team_id`、`app.ios_runner_bundle`）。没有就会用模拟器。
 
+不想让它动你的手机，只用后台模拟器：`python3 pm.py config set app.prefer '["emulator"]'`，再 `scripts/service.sh restart`。
+
 ## 出问题时
 
 | 情况 | 怎么办 |

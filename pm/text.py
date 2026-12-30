@@ -112,6 +112,16 @@ def invite_lacks(t):
                                   ("视频会议（calendar meeting 的 vc.url）", r"//vc[\w-]*\.(?:larksuite\.com|feishu\.cn)/j/\d+")) if not re.search(rx, t)]
 
 
+# 「做好了，来看」：说的人在等产品看效果
+READY_RE = re.compile(r"(?:改|修|做|开发|处理|部署|更新|发|弄)(?:好|完)了?|(?:已经?|都)(?:部署|更新|发布|发到|上到|提测)|包(?:已经?)?(?:发|好|出)了|可以(?:去|来|开始)?(?:看|验|测|体验|试)|(?:帮忙|麻烦|辛苦)(?:看|验收|体验)(?:一)?下", re.I)
+NOT_READY_RE = re.compile(r"(?:还没|没有|没|未|不)(?:改|修|做|开发|处理|部署|更新|发|弄)(?:好|完)?|(?:好|完)了?[吗么嘛没]|(?:好|完)了?(?:以后|之后|后|再|告诉|跟我|叫我|喊我)|(?:什么时候|几点|多久|预计|明天|后天|下周)[^，,。；;\n]{0,12}(?:好|完|可以)|可以(?:看|验|测|体验|试)[^，,。；;\n]{0,6}[吗么?？]", re.I)
+
+
+def ready_to_look(t):
+    """有没有哪一句是说做好了、可以看了。问句、还没好的不算。"""
+    return any(READY_RE.search(x) and not NOT_READY_RE.search(x) for x in re.split(r"[，,。；;！!\n]", visible(t or "")))
+
+
 def self_confirmed(t, name):
     """发给同事的话里写了「产品本人哪天确认的」→ 那几个字；没有就是空的。消息本来就是以他的名义发的，不用再说。"""
     who = "|".join(re.escape(x) for x in (name, "产品") if x)

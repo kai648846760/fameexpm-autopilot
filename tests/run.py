@@ -930,6 +930,25 @@ def t_one_draft_per_group():
     refused(7, s, "PR-01001", "另一件事。", chat=GROUP)                          # 上一份发完了，不拦
 
 
+def t_ready_to_look_is_pushed():
+    """同事 @ 产品说做好了可以看：转给助理时标明要推；没 @、还没好、问句不标。"""
+    for ok in ("@甲 PR-01001 改好了，dev 上可以看了（乙.bot）", "@甲 PRE 包发了", "已部署到 TEST，麻烦看下", "修完了", "可以验了"):
+        assert T.ready_to_look(ok), ok
+    for no in ("改好了吗？", "还没改好", "改完告诉我", "预计明天可以看", "可以看下这个规则吗？", "旧仓位要不要换？", "测试排期 1 月 5 日", "什么时候改好"):
+        assert not T.ready_to_look(no), no
+    g, lk, ag = world()
+
+    def got(text, at=()):
+        g.event(msg(text, chat=GROUP, frm="77", at=at))
+        g.router.flush(force=True); g.pump.run()
+        return ag.got[-1][1] if ag.got else ""
+    assert "等他看" in got("PR-01001 改好了，dev 上可以看了", [ME])
+    assert "等他看" not in got("PR-01001 旧仓位要不要换？", [ME])
+    n = len(ag.got)
+    got("PR-01001 改好了，测试可以看了")
+    assert len(ag.got) == n                                         # 没 @ 产品的照旧只记着
+
+
 def t_no_self_confirm():
     """以产品名义发给同事的，不写「产品哪天确认」；别人定的、还在等确认的不拦，说给产品自己的不拦。"""
     for bad in ("甲 12 月 30 日确认，PRD：https://x.com/a", "甲 今天定的，PRD 7.3.2 补上了。", "旧仓位按老算法，产品已确认。", "@甲 已经确认过。", "甲12-29 19:57 确认了"):

@@ -49,12 +49,12 @@ python3 -I -B $C get /coin-gift/list --method GET        # 查数据：走接口
 python3 -I -B $C state PR-01234                          # 要截图才用：印出登录状态文件，给 playwright-cli state-load
 ```
 
-1. **默认只查不改**。只有一种例外：给自己的测试账号备验收条件，在页面上做，边界照 [unblock.md](unblock.md)「在后台动手的边界」。这个账号的角色带写权限，脚本会拦下像写操作的接口；不要换别的办法去调。
+1. **默认只查不改**。只有一种例外：备验收条件，直接在页面上做，不用问，边界照 [unblock.md](unblock.md)「在后台动手的边界」。这个账号的角色带写权限，脚本会拦下像写操作的接口；不要换别的办法去调。
 2. **查数据一律走接口**，不在页面上操作。只有要截图时才打开页面：`open` 后台网址 → `state-load` → 进到那一页 → `screenshot` → `close`，再删掉那份登录状态文件。页面上只翻页、搜索、打开详情，除了第 1 条那种例外，不点审核、保存、删除。
 3. 截图里有真实用户的姓名、手机号、邮箱、资产的，先遮掉再用。
 4. 登录连错 2 次脚本会停，错多了会锁 24 小时。先查原因，查清了再加 `--reset`；查不清告诉产品卡在哪一步。
 5. 页面上没有某个按钮，多半是账号没有那个权限：告诉产品缺哪个，不强行显示。
-6. 在后台建账号要产品点头。怎么收验证码、手机号怎么填，看 `python3 -I -B project/fameexpm-autopilot/pm.py config get web.pre_cms_note`。
+6. 验收要用的后台账号，TEST、PRE 上自己建，不用问。怎么收验证码、手机号怎么填，看 `python3 -I -B project/fameexpm-autopilot/pm.py config get web.pre_cms_note`。
 7. 密码和谷歌验证密钥只在钥匙串里，不写进文档、笔记和消息。
 
 ## 截图

@@ -810,6 +810,32 @@ def t_reconcile_not_blocking():
         pass
 
 
+def t_accept_check():
+    """验收文档：缺哪一端的图、写了「见某条」、没写应该是什么，都要查出来。"""
+    sys.path.insert(0, os.path.join(ROOT, "skills/FameexPM/scripts"))
+    import accept_check as a
+
+    def why(state, note, shot=None):
+        x = "<table><thead><tr><th>编号</th><th>功能</th><th>是否验收通过</th><th>备注</th>%s</tr></thead><tbody><tr><td><p>60</p></td><td><p>失败记录</p></td><td><p><span>%s</span></p></td><td>%s</td>%s</tr></tbody></table>" % (
+            "<th>截图</th>" if shot else "", state, note, "<td>%s</td>" % shot if shot else "")
+        n, bad = a.check(x)
+        assert n == 1
+        return "；".join(w for _, w in bad)
+    img = '<img name="a.png" src="x"/>'
+    old = why("不通过", "<p>app、web：余额是 0，应约 80</p><p>失败原因见 A7，时间见第 11 条</p>" + img)
+    assert "合在一段" in old and "没有配图" not in old and "见 A7" in old and "见第 11 条" in old
+    assert why("不通过", "<p>app：1 处不对</p><p>① 余额：现在 0，应该约 80</p>%s<p>web：1 处不对</p><p>① 余额：现在 0，应该约 80</p>%s<p>h5：没有这个页面</p>" % (img, img)) == ""
+    assert why("通过", "<p>web：一致（PRD 5.1.4.4）</p>%s<p>app：一致，和合约页相同</p>" % img) == "app 没有配图"
+    assert why("通过", "<p>app：一致</p><p>web：一致</p>", "<p>app</p>%s<p>web</p>%s" % (img, img)) == ""
+    assert "没写应该是什么" in why("不通过", "<p>app：余额是 0</p>" + img)
+    assert "没写是哪一端" in why("通过", "<p>一致</p>" + img)
+    assert why("没验到", "<p>要等周一结算，1 月 4 日回来验</p>") == "" and "没写原因" in why("没验到", "")
+    assert a.check("<table><tr><th>别的表</th></tr></table>") == (0, [])
+    two = ("<table><tr><th>功能</th><th>场景</th><th>是否验收通过</th><th>备注</th></tr><tr><td rowspan=\"2\"><p>跟单</p></td><td><p>一</p></td><td><p>通过</p></td><td><p>app：一致</p>%s</td></tr>"
+           "<tr><td><p>二</p></td><td><p>通过</p></td><td><p>app：一致</p></td></tr></table>" % img)
+    assert a.check(two) == (2, [("跟单 二", "app 没有配图")])                     # 合并的格子不错位
+
+
 def t_solve_conditions_first():
     """缺账号、资金、登录这类条件，没写自己试过什么就不推给产品；要他拿主意的照发。"""
     g, lk, ag = world()

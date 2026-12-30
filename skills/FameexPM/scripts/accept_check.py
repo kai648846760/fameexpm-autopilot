@@ -123,6 +123,24 @@ def check(xml):
     return seen, bad
 
 
+SCOPE = (("怎么进到这一页（浏览器返回、面包屑、刷新、直接打开网址）", r"返回|面包屑|刷新|直接打开"),
+         ("同一个操作的其他入口（横幅、卡片、页面底部）", r"入口|底部|横幅|位置\s*\d"),
+         ("不同的人（没登录、没开通、没有这个身份）", r"没登录|未登录|没开通|未开通|没有.{0,6}身份|非.{0,4}员"),
+         ("多语言", r"多语言|英文|外语"), ("白天和暗黑", r"暗黑|深色|白天|浅色"))
+
+
+def uncovered(xml):
+    """整份文档没有一行提到的方面。只提醒：纯后端的需求本来就用不上。"""
+    p = Tables()
+    p.feed(xml)
+    rows = []
+    for t in p.tables:
+        head = [re.sub(r"\s", "", words(c)) for c in t[0]] if t else []
+        if "是否验收通过" in head:                          # 只看操作和预期，备注里顺口提到的不算
+            rows += ["\n".join(words(c) for c in r[:head.index("是否验收通过")]) for r in t[1:]]
+    return [name for name, rx in SCOPE if not re.search(rx, "\n".join(rows))]
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
@@ -143,6 +161,9 @@ def main():
     for name, why in bad:
         print("- %s：%s" % (name, why))
     print("看了 %d 行，%s" % (seen, "%d 行有问题，共 %d 处" % (len({n for n, _ in bad}), len(bad)) if bad else "都过了。红框和文字对不对得上，还要自己逐行看"))
+    left = uncovered(xml)
+    if left:
+        print("提醒，没有一行验到：%s。用得上的补行，见 reference/accept-scope.md" % "；".join(left))
     return 1 if bad else 0
 
 

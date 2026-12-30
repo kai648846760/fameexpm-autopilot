@@ -834,6 +834,9 @@ def t_accept_check():
     two = ("<table><tr><th>功能</th><th>场景</th><th>是否验收通过</th><th>备注</th></tr><tr><td rowspan=\"2\"><p>跟单</p></td><td><p>一</p></td><td><p>通过</p></td><td><p>app：一致</p>%s</td></tr>"
            "<tr><td><p>二</p></td><td><p>通过</p></td><td><p>app：一致</p></td></tr></table>" % img)
     assert a.check(two) == (2, [("跟单 二", "app 没有配图")])                     # 合并的格子不错位
+    assert len(a.uncovered(two)) == len(a.SCOPE)
+    full = two.replace("<p>一</p>", "<p>没开通的账号从主页点浏览器返回；页面底部的入口</p>").replace("<p>二</p>", "<p>英文、暗黑</p>")
+    assert a.uncovered(full) == [] and "多语言" in a.uncovered(two.replace("app：一致", "app：一致，英文也看了"))
 
 
 def t_solve_conditions_first():

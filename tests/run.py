@@ -880,6 +880,35 @@ def t_no_repeat_reply():
         assert not T.NOT_NEW_RE.fullmatch(ok), ok
 
 
+def t_said_after_draft():
+    """草稿发出以后又回在那张卡片上：原话要转给助理，不能只说「处理过了」。"""
+    g, lk, ag = world()
+    refused(7, g.talk.send, "PR-01001", "第一条。", reply_to="6")
+    c = lk.cards[-1]["id"]
+    g.event(msg("发", parent=c)); g.pump.run()
+    g.event(msg("会议邀请也发到群里", parent=c)); g.pump.run()
+    assert "会议邀请也发到群里" in ag.got[-1][1] and "不要重发" in ag.got[-1][1] and len(lk.sent) == 1
+    g.event(msg("这句同意了，另外作废了的别管", parent=c)); g.pump.run()
+    assert "另外作废了的别管" in ag.got[-1][1]
+    g.event(msg("发", parent=c)); g.pump.run()
+    assert "处理过了" in ag.got[-1][1] and len(lk.sent) == 1
+
+
+def t_review_invite_links():
+    """评审邀请要带会议邀请和视频会议两个链接，少了不让挂草稿；评审视频、结论、话题里的回复不拦。"""
+    when, share, vc = "该需求预计 12 月 31 日迪拜时间上午 11 点评审哈", "会议邀请：https://www.sg.larksuite.com/calendar/share?token=ab12", "视频会议：https://vc-sg.larksuite.com/j/123456789"
+    assert len(T.invite_lacks(when)) == 2 and "视频会议" in T.invite_lacks(when + "\n" + share)[0] and "会议邀请" in T.invite_lacks(when + "\n" + vc)[0]
+    assert len(T.invite_lacks("评审改到 1 月 4 日 14:40")) == 2
+    for ok in ("\n".join((when, share, vc)), "评审视频：https://x.larksuite.com/minutes/a\n以上，辛苦各位空了排期～", "昨天 11:00 的评审结论：旧仓位不动", "这个需求评审前会补图", "明天 11 点上线"):
+        assert not T.invite_lacks(ok), ok
+    g, lk, ag = world()
+    n = len(lk.cards)
+    refused(5, g.talk.send, "PR-01001", when + "。", chat=GROUP)
+    assert len(lk.cards) == n
+    refused(7, g.talk.send, "PR-01001", "\n".join((when + "。", share, vc)), chat=GROUP)
+    refused(7, g.talk.send, "PR-01001", when + "。", reply_to="6")
+
+
 def t_no_self_confirm():
     """以产品名义发给同事的，不写「产品哪天确认」；别人定的、还在等确认的不拦，说给产品自己的不拦。"""
     for bad in ("甲 12 月 30 日确认，PRD：https://x.com/a", "甲 今天定的，PRD 7.3.2 补上了。", "旧仓位按老算法，产品已确认。", "@甲 已经确认过。", "甲12-29 19:57 确认了"):

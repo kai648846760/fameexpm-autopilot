@@ -102,6 +102,16 @@ NEED_RE = re.compile(r"(?:没有|缺|需要|要用|(?<!不)要|给(?:一个|个|
                      r"|(?:请|麻烦)[^\n。；;]{0,24}(?:登录一次|拖一下|滑块|换个?节点|换到[^\n。；;]{0,10}节点|OpenVPN|连上[^\n。；;]{0,6}VPN)", re.I)
 
 
+def invite_lacks(t):
+    """发到群里的评审邀请（写了几点评审）缺哪个会议链接；不是邀请、都有的是空的。"""
+    call = any("评审" in x and re.search(r"\d{1,2}\s*(?:[:：]\s*\d{2}|点)", x) and not re.search(r"评审(?:视频|结论|完|过)|纪要|取消|不评审", x)
+               for x in visible(t).splitlines())
+    if not call:
+        return []
+    return [name for name, rx in (("会议邀请（calendar share 的 link）", r"larksuite\.com/calendar/share\?|feishu\.cn/calendar/share\?"),
+                                  ("视频会议（calendar meeting 的 vc.url）", r"//vc[\w-]*\.(?:larksuite\.com|feishu\.cn)/j/\d+")) if not re.search(rx, t)]
+
+
 def self_confirmed(t, name):
     """发给同事的话里写了「产品本人哪天确认的」→ 那几个字；没有就是空的。消息本来就是以他的名义发的，不用再说。"""
     who = "|".join(re.escape(x) for x in (name, "产品") if x)

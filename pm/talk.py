@@ -294,6 +294,9 @@ class Talk:
         own = T.self_confirmed(text, self.me.get("name"))
         if own:
             bad.append("「%s」删掉：这条就是以他的名义发的，不用再说谁哪天确认。只留结论和 PRD 第几节、链接" % own)
+        lacks = T.invite_lacks(text) if chat and not reply_to else []
+        if lacks:
+            bad.append("评审邀请少了%s。日程没建就先建（带 --vc），链接和时间放在同一条里，照 skills/FameexPM/stages/05-review.md「评审邀请」" % "、".join(lacks))
         if bad:
             raise Refused(REWRITE, "没发，先改：\n- " + "\n- ".join(bad))
         if any(k[:1] != "D" for k in replace):
@@ -414,6 +417,14 @@ class Talk:
         """在草稿上只回了一个看不懂的字：不是发、不是不发，也说不上要改什么。"""
         t = text.strip()
         return (self.st.read("drafts").get(did) or {}).get("state") == "open" and not YES_RE.match(t) and not NO_RE.match(t) and (len(T.norm(t)) <= 1 or t.upper() == did)
+
+    def said_after(self, did, text):
+        """草稿已经有结果了，他又在那张卡片上说了别的 → 给 agent 的一句前言；只是再回一次发 / 不发的是空的。"""
+        d, t = self.st.read("drafts").get(did) or {}, text.strip()
+        if not d or d["state"] == "open" or YES_RE.match(t) or NO_RE.match(t):
+            return ""
+        now = {"sent": "已经发出，不要重发", "sending": "正在发，不要重发", "unsure": "说不准发出去没有，先去看", "cancelled": "他说过不发", "expired": "过期没发", "revise": "正在改"}.get(d["state"], "已经收掉")
+        return "（回在草稿 %s 上，那份%s。这句是新说的，照它办，要发的另挂一份）" % (did, now)
 
     def settle_draft(self, did, text):
         """使用者对草稿说的话 → 给 agent 的一句；None = 不是发 / 不发，当修改意见转。"""

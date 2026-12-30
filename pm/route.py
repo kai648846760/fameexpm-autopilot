@@ -58,7 +58,10 @@ class Router:
             else:
                 text, got = self.talk.answer(req, text, ask)    # 只回了字母的，记下的是选项原文，后面才核对得上
         self.st.log("owner", {"req": req, "text": got[:2000], "reply_to": reply_to})
-        if draft:
+        after = self.talk.said_after(draft, text) if draft else ""
+        if after:
+            text = after + text
+        elif draft:
             got = self.talk.settle_draft(draft, text)
             if got:
                 if "同意了" in got or "作废了" in got:

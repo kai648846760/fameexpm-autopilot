@@ -274,7 +274,7 @@ class Talk:
                 return True
         return False
 
-    def send(self, req, text, chat=None, user=None, reply_to=None, quote=None, owner_said=None, check=False, comment=None, replace=()):
+    def send(self, req, text, chat=None, user=None, reply_to=None, quote=None, owner_said=None, check=False, comment=None, replace=(), new=""):
         """先给使用者看（草稿），他回「发」才发。outreach.ask_all 关掉以后，有两种直接发：
         答案在本需求 PRD 里写明了（给出原文，这里去文档里核对）；使用者亲口让发的。"""
         text = T.AI_TAIL_RE.sub("", text.strip()).strip()
@@ -295,13 +295,15 @@ class Talk:
         self.closable(req, replace)
         if not comment:
             self.images(T.IMG_RE.findall(text))
+        before = self.repeated(req, reply_to, comment, replace, new)
         why = self._must_ask(req, text, quote, owner_said)
         if not why and not (reply_to or comment) and not owner_said and not self.on(req):
             raise Refused(HOURS, "现在不是工作时间，这个需求也没设成全天，主动找人等到上班。用 pm.py wake 约到那时再发；回复别人的不受限")
         if not why and self.cfg["outreach"]["ask_all"]:
             why = "以你名义发给同事的，都先给你看。" + ("依据：你说过「%s」" % owner_said[:80] if owner_said else "PRD 原文核对过：「%s」" % quote[:80])
-        new = [m for m in self.st.read("queue").values() if m["req"] == req and m["state"] == "queued" and m["kind"] in ("owner", "colleague")]
-        if new:
+        if why and before:
+            why = "%s\n%s" % (before, why)
+        if [m for m in self.st.read("queue").values() if m["req"] == req and m["state"] == "queued" and m["kind"] in ("owner", "colleague")]:
             raise Refused(NEWMSG, "还有没给你看过的新消息，马上就转过来，看完再决定发不发")
         if check:
             return "检查通过，%s" % ("会先给产品看：" + why if why else "会直接发")
@@ -337,6 +339,37 @@ class Talk:
             did = self.draft(d, "以你名义发给同事的，都先给你看" if self.cfg["outreach"]["ask_all"] else "拒绝的话还没设成自动发")
         self.st.log("refused", {"req": req, "kind": kind, "key": key, "did": "直接回了" if auto else "挂成草稿 " + did})
         return "已拒绝，不用再说什么" if auto else "已经挂成草稿 %s 等产品点头，不用再发" % did
+
+    def repeated(self, req, reply_to, comment, replace, new):
+        """同一件事不让使用者点两次头：这个话题发过了，再发要说清新增了什么。→ 写在草稿卡片上的一句；没发过是空的。"""
+        if not (reply_to or comment):
+            return ""
+        same = [k for k, v in self.st.read("drafts").items() if v["state"] == "open" and v["req"] == req and k not in replace
+                and (v.get("comment") == comment if comment else v.get("reply_to") == reply_to)]
+        if same:
+            raise Refused(REWRITE, "没发：回同一条的草稿 %s 还在等他点头。要换一版加 --replace %s，内容没变就别再挂" % (same[0], same[0]))
+        past = [x for x in self.st.tail("outbox", time.time() - self.cfg["outreach"]["repeat_days"] * 86400) if x.get("comment" if comment else "reply_to")]
+        if comment:
+            hit = [x for x in past if x["comment"] == comment]
+        elif past:
+            mids = list(dict.fromkeys([reply_to] + [x["reply_to"] for x in past]))
+            try:
+                where = self.lark.topics(mids)
+            except AuthError:
+                raise
+            except LarkError:                               # 查不到话题，至少比对是不是同一条
+                where = {m: m for m in mids}
+            hit = [x for x in past if where[x["reply_to"]] == where[reply_to]]
+        else:
+            hit = []
+        if not hit:
+            return ""
+        at = clock.fmt(self.cfg, hit[-1]["ts"])
+        new = (new or "").strip()
+        if len(T.norm(new)) < 4 or T.NOT_NEW_RE.fullmatch(new):
+            raise Refused(REWRITE, "没发：这个话题 %s 已经回过了（「%s」）。结论没变就不用再发，「PRD 补好了」「附上截图」不算新内容，记进笔记就行。对方又问了新问题、或者结论变了，加 --new \"新增了什么\"" % (
+                at, T.visible(T.IMG_RE.sub("", hit[-1]["text"])).strip().split("\n")[0][:40]))
+        return "这个话题 %s 已经回过一条，这次新增：%s" % (at, new[:80])
 
     def _must_ask(self, req, text, quote, owner_said):
         if owner_said:

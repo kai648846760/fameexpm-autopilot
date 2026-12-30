@@ -72,6 +72,8 @@ class FakeLark:
 
     def chat_of(self, mid): self._chk("chat_of"); return "77" if mid == "p2p-msg" else GROUP
 
+    def topics(self, mids): self._chk("topics"); return {m: getattr(self, "threads", {}).get(m, m) for m in mids}
+
     def send(self, text, chat=None, user=None, reply_to=None, key=None, thread=False):
         self._chk("send")
         self.sent.append({"text": text, "chat": chat, "user": user, "reply_to": reply_to, "thread": thread})
@@ -542,8 +544,8 @@ def t_send_without_proof_is_draft():
     s = g.talk.send
     refused(7, s, "PR-01001", "旧仓位也换新算法。", reply_to="5", quote="旧仓位全部换成新算法来计算")
     refused(7, s, "PR-01001", "旧仓位也换新算法。", reply_to="6")
-    refused(7, s, "PR-01001", "验收通过。", reply_to="6", quote="旧仓位按老算法计算，直到平仓为止")
-    refused(7, s, "PR-01001", "可以。", reply_to="6", owner_said="就这么发")
+    refused(7, s, "PR-01001", "验收通过。", reply_to="7", quote="旧仓位按老算法计算，直到平仓为止")
+    refused(7, s, "PR-01001", "可以。", reply_to="8", owner_said="就这么发")
     refused(5, s, "PR-01001", "尽快处理一下。", reply_to="6")
     assert not lk.sent
     g.event(msg("发", parent=lk.cards[0 - 1]["id"]))
@@ -573,8 +575,8 @@ def t_go_on_other_card():
     g.event(msg("发", parent=other))
     assert len(lk.sent) == 1 and s()["D1"]["state"] == "sent"
     g.pump.run()
-    for t in ("第二条。", "第三条。"):
-        refused(7, g.talk.send, "PR-01001", t, reply_to="7")
+    for t, to in (("第二条。", "7"), ("第三条。", "8")):
+        refused(7, g.talk.send, "PR-01001", t, reply_to=to)
     g.event(msg("发", parent=other))
     assert len(lk.sent) == 1 and "D2" in lk.cards[-1]["body"] and "D3" in lk.cards[-1]["body"]
     guid = g.st.read("board")["tasks"]["PR-01001"]["guid"]
@@ -596,7 +598,7 @@ def t_unclear_on_draft():
     assert g.st.read("drafts")["D1"]["state"] == "open" and not lk.sent and not ag.got and "没看懂" in lk.cards[-1]["body"]
     g.event(msg("发 D1", parent=lk.cards[-1]["id"]))
     assert len(lk.sent) == 1
-    refused(7, g.talk.send, "PR-01001", "第二条。", reply_to="6")
+    refused(7, g.talk.send, "PR-01001", "第二条。", reply_to="7")
     g.event(msg("语气软一点", parent=lk.cards[-1]["id"]))
     assert g.st.read("drafts")["D2"]["state"] == "revise" and "语气软一点" in str(g.st.read("queue"))
 
@@ -806,6 +808,32 @@ def t_reconcile_not_blocking():
         g.event(g.inbox.get(timeout=1)); assert False, "登录失效要交给主循环"
     except AuthError:
         pass
+
+
+def t_no_repeat_reply():
+    """同一个话题回过了：只是「PRD 补好了」不让再发，也不去打扰产品；有新内容的写明新增什么才发。"""
+    g, lk, ag = world(outreach={"ask_all": True})
+    lk.threads = {"5": "T1", "6": "T1", "8": "T2"}
+
+    def go(text, to, **k):
+        try:
+            return 0, g.talk.send("PR-01001", text, reply_to=to, owner_said="按老的", **k)
+        except Refused as e:
+            return e.code, str(e)
+    n = len(lk.cards)
+    assert go("旧仓位按老算法。", "5")[0] == 7 and len(lk.cards) == n + 1
+    code, why = go("旧仓位按老算法，PRD 3.2。", "5")
+    assert code == 5 and "--replace D1" in why and len(lk.cards) == n + 1             # 还在等点头，不挂第二张
+    assert "已经发出" in g.talk.settle_draft("D1", "发")
+    for to, new in (("5", ""), ("6", ""), ("6", "PRD 已经补好了"), ("6", "PRD 5.1.4.4 已补，附截图"), ("6", "附上截图")):
+        code, why = go("PRD 3.2 已补：旧仓位按老算法。", to, new=new)
+        assert code == 5 and "已经回过了" in why, (to, new, why)
+    assert len(lk.cards) == n + 1
+    code, why = go("新仓位按新算法。", "6", new="对方又问了新仓位怎么算")
+    assert code == 7 and "这次新增：对方又问了新仓位怎么算" in why and len(lk.cards) == n + 2
+    assert go("旧仓位按老算法。", "8")[0] == 7                                          # 别的话题不受影响
+    for ok in ("结论改了：PRD 5.1.4.4 改成显示 0", "PRD 补好了，另加一条：开仓失败也显示「--」", "补一条：App 也这样"):
+        assert not T.NOT_NEW_RE.fullmatch(ok), ok
 
 
 def t_no_self_confirm():

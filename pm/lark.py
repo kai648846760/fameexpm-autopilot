@@ -132,6 +132,12 @@ class Lark:
         got = self.read("im", "msg", "--message-ids", mid, "--no-reactions").get("messages") or [{}]
         return str(got[0].get("chatId") or "")
 
+    def topics(self, mids):
+        """{消息: 它所在的话题}；不在话题里的就是它自己。"""
+        got = self.read("im", "msg", "--message-ids", ",".join(mids), "--no-reactions").get("messages") or []
+        d = {str(m["id"]): str(m.get("threadId") or m["id"]) for m in got}
+        return {m: d.get(m, m) for m in mids}
+
     def send(self, text, chat=None, user=None, reply_to=None, key=None, thread=False):
         """thread：回进那条消息的话题里。不加的话，回话题的第一条会变成主聊天里的引用。"""
         if reply_to:

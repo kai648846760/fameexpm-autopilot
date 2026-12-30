@@ -70,7 +70,7 @@ def cmd_say(a):
 
 
 def cmd_send(a):
-    print(ctx()[4].send(a.req, body(a), a.chat, a.user, a.reply_to, a.quote, a.owner_said, a.check, a.comment, [k.upper() for k in a.replace or []]))
+    print(ctx()[4].send(a.req, body(a), a.chat, a.user, a.reply_to, a.quote, a.owner_said, a.check, a.comment, [k.upper() for k in a.replace or []], a.new))
 
 
 def cmd_close(a):
@@ -351,6 +351,7 @@ def main(argv=None):
     x.add_argument("--owner-said", help="产品让发的那句原话")
     x.add_argument("--check", action="store_true", help="只检查不发")
     x.add_argument("--replace", action="append", metavar="D4", help="这一版代替哪份旧草稿，旧的自动收掉")
+    x.add_argument("--new", default="", help="这个话题已经回过时必填：这次新增了什么（对方的新问题、变了的结论）")
     x = add("close", cmd_close, "收掉过时的选择题、草稿", 2)
     x.add_argument("ids", nargs="+", help="编号，例如 Q8 D4")
     x.add_argument("--why", required=True, help="为什么不用他定了，依据是什么")

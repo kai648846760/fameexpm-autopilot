@@ -94,6 +94,7 @@ DEFAULTS = {
     "outreach": {
         "start_hour": 10, "end_hour": 19, "workdays": [0, 1, 2, 3, 4], "tz": "Asia/Dubai", "tz_offset": 4,
         "dm_max": 300, "group_max": 600, "draft_expire_hours": 48, "ai_rounds": 1,
+        "repeat_days": 7,       # 同一个话题几天内发过，再发要写明新增了什么（send --new）
         "ask_all": True,        # 以使用者名义发给同事的，一律先挂草稿等他回「发」；False = PRD 写明的、他亲口让发的直接发
     },
     "say": {"max_per_hour": 10, "urgent": True, "stuck_min": 5, "max_images": 5},     # max_per_hour：一个需求一小时最多说几条，要他定的、要他马上动手的不受限；stuck_min：同一步连着失败几分钟就加急提醒；max_images：一张卡片下面最多贴几张图

@@ -949,6 +949,22 @@ def t_ready_to_look_is_pushed():
     assert len(ag.got) == n                                         # 没 @ 产品的照旧只记着
 
 
+def t_accept_result_message():
+    """验收结论发群：不介绍文档写了什么，不把条目抄进消息。"""
+    head, tail = "PR-01001 的产品验收结果出来了，辛苦按文档第一块「不通过」改：28 条不通过，另有 1 条优化点。\nhttps://x.com/a", "\n\n改好后请在本条话题里回条目号，@丙 辛苦先验。 cc @丁"
+    assert T.result_extra(head + tail) == []
+    assert len(T.result_extra(head + "\n\n每条都有截图，写了现在是什么、应该是什么。" + tail.strip())) == 1
+    assert len(T.result_extra(head + "\n\n请先看最前面 2 条：\n1. 第 67 条：没退。\n2. 第 75 条：能看到。" + tail)) == 1
+    for bad in ("每一行都附了截图。", "写了现在是什么、应该是什么。", "文档里都写清楚了。"):
+        assert T.result_extra(bad), bad
+    for ok in ("每条都要有截图才能提 Bug", "1. 6.1：默认不选中\n2. 6.2：要谷歌验证", "余额现在显示 0，应该约 80", "请补一张截图", "PRD 写了「每条都有截图」"):
+        assert not T.result_extra(ok), ok
+    g, lk, ag = world(outreach={"ask_all": True})
+    n = len(lk.cards)
+    refused(5, g.talk.send, "PR-01001", head + "\n每条都有截图。" + tail, chat=GROUP, owner_said="发到群里")
+    assert len(lk.cards) == n
+
+
 def t_no_self_confirm():
     """以产品名义发给同事的，不写「产品哪天确认」；别人定的、还在等确认的不拦，说给产品自己的不拦。"""
     for bad in ("甲 12 月 30 日确认，PRD：https://x.com/a", "甲 今天定的，PRD 7.3.2 补上了。", "旧仓位按老算法，产品已确认。", "@甲 已经确认过。", "甲12-29 19:57 确认了"):

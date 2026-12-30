@@ -294,6 +294,7 @@ class Talk:
         own = T.self_confirmed(text, self.me.get("name"))
         if own:
             bad.append("「%s」删掉：这条就是以他的名义发的，不用再说谁哪天确认。只留结论和 PRD 第几节、链接" % own)
+        bad += T.result_extra(text)
         lacks = T.invite_lacks(text) if chat and not reply_to else []
         if lacks:
             bad.append("评审邀请少了%s。日程没建就先建（带 --vc），链接和时间放在同一条里，照 skills/FameexPM/stages/05-review.md「评审邀请」" % "、".join(lacks))

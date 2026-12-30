@@ -116,7 +116,7 @@ class Talk:
                 return (self.st.read(box).get(meta[key]) or {}).get("state") == "open"
         return True
 
-    def say(self, req, text, ask=False, options=(), title="", color=None, replace=(), images=(), todo=False):
+    def say(self, req, text, ask=False, options=(), title="", color=None, replace=(), images=(), todo=False, tried=""):
         """→ 说明写到了哪。ask = 要使用者拍板；todo = 不用选，但要他马上动手（进会、别点确认），也发 Send me 并加急。都不是的只写看板。images = [(说明, 路径)]"""
         text, options = text.strip(), [OPT_RE.sub("", o).strip() for o in options]
         if options and re.search(r"^[ \t]*A[.、:：)）]", text, re.M):
@@ -125,6 +125,12 @@ class Talk:
         bad = T.problems(full, 2000)
         if bad:
             raise Refused(REWRITE, "没发，先改：\n- " + "\n- ".join(bad))
+        need = T.NEED_RE.search(T.visible(full)) if ask or todo else None
+        if need and len(T.norm(tried)) < 8:
+            raise Refused(REWRITE, "没发：「%s」是缺条件，不是要他拿主意。TEST、PRE 上自己备：找现成账号、自己注册、后台给自己的测试账号加身份或空投、用两个账号造数据，照 skills/FameexPM/reference/unblock.md。都试过还不行，加 --tried \"试过什么、卡在哪一步\"" % need.group(0)[:30])
+        if tried.strip():
+            text = "%s\n\n自己试过：%s" % (text, tried.strip())
+            full = text + "".join("\n%s. %s" % ("ABCDEFG"[i], o) for i, o in enumerate(options))
         if options and not 2 <= len(options) <= 5:
             raise Refused(REWRITE, "选项给 2 到 5 个，推荐的放第一个")
         if replace and not ask:

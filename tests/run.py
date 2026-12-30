@@ -810,6 +810,24 @@ def t_reconcile_not_blocking():
         pass
 
 
+def t_solve_conditions_first():
+    """缺账号、资金、登录这类条件，没写自己试过什么就不推给产品；要他拿主意的照发。"""
+    g, lk, ag = world()
+    n = len(lk.cards)
+    for bad in ("在 TEST 验收用哪个账号？我没有 TEST 账号。", "请给一个 PRE 带单员测试账号。", "要给 PRE 测试账号转 100 USDT，怎么安排？",
+                "请你在电脑上拖一下拼图滑块。", "请把 FlClash 换个节点。"):
+        refused(5, g.talk.say, "PR-01001", bad, todo=True)
+        refused(5, g.talk.say, "PR-01001", bad, ask=True, options=["给一个", "先不验"])
+    assert len(lk.cards) == n
+    g.talk.say("PR-01001", "请给一个 PRE 带单员测试账号。", todo=True, tried="后台 KOL 列表已添加，审核时提示没有权限")
+    assert len(lk.cards) == n + 1 and "自己试过：后台 KOL 列表已添加" in lk.cards[-1]["body"]
+    for ok in ("旧仓位要不要换新算法？", "用户没有测试资格时显示什么？", "生产没有账号，弹窗用谁的看？", "修改收款信息要不要脱敏？"):
+        assert not T.NEED_RE.search(ok), ok
+    g.talk.say("PR-01001", "旧仓位要不要换新算法？", ask=True, options=["不换", "换"])
+    assert len(lk.cards) == n + 2
+    g.talk.say("PR-01001", "PRE 走到第 3 步，缺带单员账号，正在后台加。")            # 只写看板的进度不拦
+
+
 def t_no_repeat_reply():
     """同一个话题回过了：只是「PRD 补好了」不让再发，也不去打扰产品；有新内容的写明新增什么才发。"""
     g, lk, ag = world(outreach={"ask_all": True})

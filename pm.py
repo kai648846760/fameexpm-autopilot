@@ -66,7 +66,7 @@ def cmd_status(a):
 
 def cmd_say(a):
     print(ctx()[4].say(a.req, body(a), a.ask, a.option or [], a.title or "", replace=[k.upper() for k in a.replace or []],
-                         images=[(x.rpartition("=")[0] or os.path.splitext(os.path.basename(x))[0], x.rpartition("=")[2]) for x in a.image or []], todo=a.todo))
+                         images=[(x.rpartition("=")[0] or os.path.splitext(os.path.basename(x))[0], x.rpartition("=")[2]) for x in a.image or []], todo=a.todo, tried=a.tried))
 
 
 def cmd_send(a):
@@ -337,6 +337,7 @@ def main(argv=None):
     add("whoami", cmd_whoami, "认出来的使用者和名下需求")
     x = add("say", cmd_say, "说给产品本人", 2, True)
     x.add_argument("--ask", action="store_true", help="要他拍板")
+    x.add_argument("--tried", default="", help="向他要账号、资金、登录这类条件时必填：自己试过什么、卡在哪一步")
     x.add_argument("--todo", action="store_true", help="不用选，但要他马上动手：发 Send me 卡片并加急")
     x.add_argument("--option", action="append", help="选项，推荐的放第一个")
     x.add_argument("--title")

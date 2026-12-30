@@ -304,6 +304,8 @@ class Talk:
         self.closable(req, replace)
         if not comment:
             self.images(T.IMG_RE.findall(text))
+        if chat and not reply_to:
+            self.one_go(req, chat, replace)
         before = self.repeated(req, reply_to, comment, replace, new)
         why = self._must_ask(req, text, quote, owner_said)
         if not why and not (reply_to or comment) and not owner_said and not self.on(req):
@@ -348,6 +350,12 @@ class Talk:
             did = self.draft(d, "以你名义发给同事的，都先给你看" if self.cfg["outreach"]["ask_all"] else "拒绝的话还没设成自动发")
         self.st.log("refused", {"req": req, "kind": kind, "key": key, "did": "直接回了" if auto else "挂成草稿 " + did})
         return "已拒绝，不用再说什么" if auto else "已经挂成草稿 %s 等产品点头，不用再发" % did
+
+    def one_go(self, req, chat, replace):
+        """主动发到同一个群的，还有一份在等点头：合成一份，不让他点两次。"""
+        same = [k for k, v in self.st.read("drafts").items() if v["state"] == "open" and v["req"] == req and v.get("chat") == chat and not v.get("reply_to") and k not in replace]
+        if same:
+            raise Refused(REWRITE, "没发：发到同一个群的草稿 %s 还在等他点头。两份的内容合成一份，加 --replace %s，让他只回一次「发」" % ("、".join(same), " ".join(same)))
 
     def repeated(self, req, reply_to, comment, replace, new):
         """同一件事不让使用者点两次头：这个话题发过了，再发要说清新增了什么。→ 写在草稿卡片上的一句；没发过是空的。"""

@@ -909,6 +909,24 @@ def t_review_invite_links():
     refused(7, g.talk.send, "PR-01001", when + "。", reply_to="6")
 
 
+def t_one_draft_per_group():
+    """主动发到同一个群的，还有草稿没点头：第二份要合进去，回一次「发」全发出去。"""
+    g, lk, ag = world(outreach={"ask_all": True})
+    s, n = g.talk.send, len(lk.cards)
+    refused(7, s, "PR-01001", "旧仓位按老算法。", chat=GROUP)
+    try:
+        s("PR-01001", "会议邀请：https://x.com/a", chat=GROUP)
+        assert False, "应该拦住"
+    except Refused as e:
+        assert e.code == 5 and "--replace D1" in str(e)
+    assert len(lk.cards) == n + 1
+    refused(7, s, "PR-01001", "回话题里的问题。", reply_to="6")                  # 回别人的不受影响
+    refused(7, s, "PR-01001", "旧仓位按老算法。\n会议邀请：https://x.com/a", chat=GROUP, replace=["D1"])
+    g.event(msg("发", parent=lk.cards[-1]["id"]))
+    assert len(lk.sent) == 1 and "老算法" in lk.sent[0]["text"] and "会议邀请" in lk.sent[0]["text"]
+    refused(7, s, "PR-01001", "另一件事。", chat=GROUP)                          # 上一份发完了，不拦
+
+
 def t_no_self_confirm():
     """以产品名义发给同事的，不写「产品哪天确认」；别人定的、还在等确认的不拦，说给产品自己的不拦。"""
     for bad in ("甲 12 月 30 日确认，PRD：https://x.com/a", "甲 今天定的，PRD 7.3.2 补上了。", "旧仓位按老算法，产品已确认。", "@甲 已经确认过。", "甲12-29 19:57 确认了"):

@@ -285,6 +285,9 @@ class Talk:
         if self.st.read("pause").get("all") or req in (self.st.read("pause").get("reqs") or []):
             raise Refused(PAUSED, "暂停着，没发")
         bad = T.problems(text, self.cfg["outreach"]["dm_max" if user else "group_max"])
+        own = T.self_confirmed(text, self.me.get("name"))
+        if own:
+            bad.append("「%s」删掉：这条就是以他的名义发的，不用再说谁哪天确认。只留结论和 PRD 第几节、链接" % own)
         if bad:
             raise Refused(REWRITE, "没发，先改：\n- " + "\n- ".join(bad))
         if any(k[:1] != "D" for k in replace):

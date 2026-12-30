@@ -91,6 +91,15 @@ def problems(t, limit=None):
     return out
 
 
+def self_confirmed(t, name):
+    """发给同事的话里写了「产品本人哪天确认的」→ 那几个字；没有就是空的。消息本来就是以他的名义发的，不用再说。"""
+    who = "|".join(re.escape(x) for x in (name, "产品") if x)
+    day = r"(?:\d{4}\s*[-/年.]\s*)?\d{1,2}\s*[-/月.]\s*\d{1,2}\s*[日号]?(?:\s*\d{1,2}[:：]\d{2})?|今天|昨天|刚才|刚刚|刚"
+    rx = re.compile(r"(?<![等请找由让])(?<![等请找由让][ @])@?(?:%s)\s*(?:(?:在|于)?\s*(?:%s))?\s*(?:已经|已)?\s*(?:确认|拍板|同意|定)(?:过|了|的|好)*(?=[，,。；;：:！!）)\s]|$)" % (who, day), re.I)
+    m = rx.search(re.sub(r"「[^」]*」|“[^”]*”", "", visible(t)))
+    return m.group(0).strip() if m else ""
+
+
 def norm(t):
     """比对原文用：去掉空白、标点和格式记号，只留字。"""
     return re.sub(r"[\W_]+", "", re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", t or ""))).lower()

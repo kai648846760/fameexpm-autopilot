@@ -808,6 +808,22 @@ def t_reconcile_not_blocking():
         pass
 
 
+def t_no_self_confirm():
+    """以产品名义发给同事的，不写「产品哪天确认」；别人定的、还在等确认的不拦，说给产品自己的不拦。"""
+    for bad in ("甲 12 月 30 日确认，PRD：https://x.com/a", "甲 今天定的，PRD 7.3.2 补上了。", "旧仓位按老算法，产品已确认。", "@甲 已经确认过。", "甲12-29 19:57 确认了"):
+        assert T.self_confirmed(bad, "甲"), bad
+    for ok in ("接口字段名乙 12 月 30 日定了。", "等 甲 确认，12 月 30 日 15:00 前给。", "请产品确认。", "点【确定】后弹窗，产品确认页不变。", "旧仓位按老算法。PRD 3.2「甲 确认」", "PRD：https://x.com/a"):
+        assert not T.self_confirmed(ok, "甲"), ok
+    g, lk, ag = world()
+    name = g.talk.me["name"]
+    try:
+        g.talk.send("PR-01001", "旧仓位按老算法。%s 12 月 30 日确认，PRD 3.2" % name, reply_to="6", owner_said="按老的")
+        assert False, "没拦住"
+    except Refused as e:
+        assert "不用再说谁哪天确认" in str(e)
+    g.talk.say("PR-01001", "%s 12 月 30 日确认，按老算法。" % name)
+
+
 def t_say_limit():
     """一小时说满了：普通进展拦下，要他马上动手的、要他定的照发。"""
     g, lk, ag = world()

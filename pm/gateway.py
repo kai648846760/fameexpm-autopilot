@@ -510,6 +510,38 @@ class Gateway:
         for k, v in due.items():
             queue.put(self.st, v["req"], "wake", "你约的时间到了：%s" % v["why"], key=k)
 
+    def promises(self, now=None):
+        """助理答应了几点给结果：久的中途叫它报一次；到点没给就催；催了还没动静，先跟使用者说一声，不让他来问。"""
+        now, jobs, p, c = now or time.time(), self.st.read("jobs"), self.st.read("pause"), self.cfg["say"]
+        if not jobs or p.get("all"):
+            return
+        for r, j in jobs.items():
+            if r in (p.get("reqs") or []):
+                continue
+            at, long_, mark = clock.fmt(self.cfg, j["due"]), j["due"] - j["at"], {}
+            hourly = 3600 < j["due"] - j.get("start", j["at"]) <= 10 * 3600         # 说好隔天给的，不每小时叫
+            mid = now - max(j["at"], j.get("mid") or 0) >= 3600 if hourly else not j.get("mid") and long_ <= 3600 and now >= j["at"] + max(c["mid_min"] * 60, long_ / 2)
+            if j.get("nag") and not j.get("told") and now - j["nag"] >= c["late_min"] * 60:
+                mark = {"told": now}
+                self.talk.card("%s 比说好的晚了" % r, "**说好 %s 给结果，还没给。已经催过助理，不用你做什么**\n%s。它一报就直接发给你。" % (at, self.doing(r)), "orange", reply_to=j.get("reply_to"), req=r)
+            elif now >= j["due"] and now - j.get("nag", 0) >= 1800:
+                mark = {"nag": now}
+                queue.put(self.st, r, "wake", "你答应产品 %s 给结果，到点了，他还没收到。现在就说：做完了用 say --done 给结果；没做完用 say --eta 写新的时间，说清做完几项、还剩几项、为什么晚了。已经不用做的，也用 --done 一句话说明。手上的活不用停。" % at)
+            elif mid and now < j["due"] - 120:
+                mark = {"mid": now}
+                queue.put(self.st, r, "wake", "你答应产品 %s 给结果，中途报一次：用 say --eta 说做完几项、还剩几项、几点好；在验收的写通过、不通过、没验到各几条。时间没变就写原来的，会晚就现在写新的。手上的活不用停。" % at)
+            if mark:
+                with self.st.edit("jobs") as d:
+                    if r in d and d[r]["at"] == j["at"]:    # 刚好报了新的时间，不动
+                        d[r].update(mark)
+
+    def doing(self, r):
+        try:
+            a = self.ag.all().get(r)
+        except AgentError:
+            return "现在看不到助理在不在跑"
+        return "助理还在跑" if a and a["status"] in BUSY else "助理现在停着"
+
     def audit(self):
         """agent 有没有绕过 pm.py 直接往外写。只能事后发现，发现了停下它、告诉使用者。"""
         try:
@@ -638,6 +670,7 @@ class Gateway:
         self.every("pump", 5, self.pump.run, now)
         self.every("beat", 30, self.beat, now)
         self.every("wakes", 20, self.wakes, now)
+        self.every("promises", 30, self.promises, now)
         self.every("urgents", 60, self.talk.flush_urgents, now)
         self.every("comments", c["board"]["hot_poll_sec"], self.poll_comments, now)
         self.every("hours", 60, self.poll_hours, now)

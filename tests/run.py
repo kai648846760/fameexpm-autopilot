@@ -965,6 +965,100 @@ def t_accept_result_message():
     assert len(lk.cards) == n
 
 
+def _at(sec):
+    c = settings.load()
+    return datetime.datetime.fromtimestamp(time.time() + sec, clock.tz(c)).strftime("%Y-%m-%d %H:%M")
+
+
+def t_promise_and_done():
+    """没做完的要写几点给；做完的直接发给他，不只写看板；他问进度只答进度。"""
+    g, lk, ag = world()
+    s, jobs = g.talk.say, lambda: g.st.read("jobs")
+    g.event(msg("#PR-01001 上生产了，继续验收下"))
+    refused(5, s, "PR-01001", "正在验生产，web、h5 一起走。")
+    refused(1, s, "PR-01001", "正在验生产。", eta="2020-01-01 10:00")
+    refused(1, s, "PR-01001", "正在验生产。", eta="一会儿")
+    refused(1, s, "PR-01001", "正在验生产。", eta=_at(900), final=True)
+    n = len(lk.cards)
+    assert "Send me" in s("PR-01001", "正在验生产，web、h5 一起走。", eta=_at(900))
+    assert "给结果" in lk.cards[-1]["body"] and jobs()["PR-01001"]["text"].endswith("上生产了，继续验收下")
+    assert "--done" in refused(5, s, "PR-01001", "验完了 3 项")                  # 答应过，得说清是做完还是没做完
+    u = len(lk.urgents)
+    assert "Send me" in s("PR-01001", "生产验完了：0 条不通过。", final=True)       # 早就回过他一次，结果照样发给他
+    assert len(lk.cards) == n + 2 and lk.cards[-1]["reply_to"] and len(lk.urgents) == u and not jobs()
+    assert "只在看板上" in s("PR-01001", "PRD 3.2 补好了")                        # 没人在等的，照旧只写看板
+    g.event(msg("#PR-01001 还没验完啊"))
+    assert "问进度" in refused(5, s, "PR-01001", "都验完了，请定稿。", ask=True, options=["定稿", "要改"])
+    s("PR-01001", "验完 5 项，还剩 2 项。", eta=_at(600))
+    s("PR-01001", "旧仓位怎么算？", ask=True, options=["按老的", "按新的"])         # 轮到他定，就不欠了
+    assert not jobs()
+    for x in ("验收如何了？", "处理的如何了？", "还没好啊，", "二次验收验完没啊", "2080验收的结论还没给我呢", "这个处理了么，怎么样了", "还没处理完么"):
+        assert T.ASK_PROGRESS_RE.search(x), x
+    for x in ("改完了，重新跑下", "没有问题，发吧", "选 A：2 位小数", "开始验收吧", "你看如何抽象标准"):
+        assert not T.ASK_PROGRESS_RE.search(x), x
+
+
+def t_promise_is_chased():
+    """答应的时间：久的中途催一次，到点催，催了没动静先告诉他；停着的不催。"""
+    g, lk, ag = world()
+    said = lambda: [m["text"] for m in g.st.read("queue").values()]                # noqa: E731
+    g.talk.say("PR-01001", "正在验生产。", eta=_at(1200))
+    now, n = time.time(), len(lk.cards)
+    g.promises(now + 300); assert not said()
+    g.promises(now + 660); g.promises(now + 700)
+    assert len(said()) == 1 and "中途报一次" in said()[0]
+    g.talk.say("PR-01001", "验完 5 项，还剩 2 项。", eta=_at(1200))
+    g.promises(now + 700); assert len(said()) == 1                              # 时间没变，不再催第二次
+    with g.st.edit("pause") as p:
+        p["reqs"] = ["PR-01001"]
+    g.promises(now + 1300); assert len(said()) == 1
+    with g.st.edit("pause") as p:
+        p["reqs"] = []
+    n = len(lk.cards)
+    g.promises(now + 1300); g.promises(now + 1330)
+    assert len(said()) == 2 and "到点了" in said()[1] and len(lk.cards) == n
+    g.promises(now + 1700); g.promises(now + 1800)
+    assert len(lk.cards) == n + 1 and "晚了" in lk.cards[-1]["title"]
+    g.talk.say("PR-01001", "验完了。", final=True)
+    g.promises(now + 9000); assert len(said()) == 2 and len(lk.cards) == n + 2
+
+
+def t_long_job_reports_hourly():
+    """超过 1 小时的每小时报一次；说好隔天给的不每小时叫。"""
+    g, lk, ag = world()
+    said = lambda: [m["text"] for m in g.st.read("queue").values()]                # noqa: E731
+    g.talk.say("PR-01001", "开始验收，共 40 条。", eta=_at(4 * 3600))
+    now = time.time()
+    for sec, n in ((1800, 0), (3660, 1), (3700, 1), (7300, 2), (10920, 3)):
+        g.promises(now + sec)
+        assert len(said()) == n, (sec, n, said())
+    assert "没验到各几条" in said()[0]
+    g.talk.say("PR-01001", "验完了。", final=True)
+    with g.st.edit("jobs") as d:
+        d["PR-01001"] = {"due": now + 15 * 3600, "at": now, "start": now, "text": "", "reply_to": None, "mid": 0}
+    g.promises(now + 7300)
+    assert len(said()) == 3
+
+
+def t_finalize_once():
+    """定稿只请一次：没做完的不让请；更新了换掉旧卡片，不再加急。不自己加规则再请他认。"""
+    g, lk, ag = world()
+    g.talk.on = lambda req=None: True
+    s, o = g.talk.say, ["定稿", "要改，直接说哪一处"]
+    for bad in ("PRD 写好了。App 有 4 处没验到，由研发核对。", "PRD 写好了，外语版面还没看。"):
+        assert "没做完" in refused(5, s, "PR-01001", bad, ask=True, options=o)
+    s("PR-01001", "PRD 写好了，没有剩下没验到的，请定稿。", ask=True, options=o)
+    u = len(lk.urgents)
+    assert u and "--replace Q1" in refused(5, s, "PR-01001", "PRD 更新了，请定稿。", ask=True, options=o)
+    s("PR-01001", "PRD 更新了，请定稿。", ask=True, options=o, replace=["Q1"])
+    assert len(lk.urgents) == u and list(g.talk.open_asks("PR-01001")) == ["Q2"]
+    s("PR-01001", "旧仓位怎么算？", ask=True, options=["按老的", "按新的"])
+    assert len(lk.urgents) == u + 1                                             # 别的要他定的照样加急
+    for bad in ("6.4.1 停止成功的提示，这条是我补的，请看一眼", "有 2 处是我补的规则", "公式是我按 PR-01002 推的"):
+        assert "出处" in refused(5, s, "PR-01001", bad), bad
+    assert T.OWN_RULE_RE.search("你选完，我补 PRD，再起草") is None
+
+
 def t_no_self_confirm():
     """以产品名义发给同事的，不写「产品哪天确认」；别人定的、还在等确认的不拦，说给产品自己的不拦。"""
     for bad in ("甲 12 月 30 日确认，PRD：https://x.com/a", "甲 今天定的，PRD 7.3.2 补上了。", "旧仓位按老算法，产品已确认。", "@甲 已经确认过。", "甲12-29 19:57 确认了"):

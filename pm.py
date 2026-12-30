@@ -66,7 +66,7 @@ def cmd_status(a):
 
 def cmd_say(a):
     print(ctx()[4].say(a.req, body(a), a.ask, a.option or [], a.title or "", replace=[k.upper() for k in a.replace or []],
-                         images=[(x.rpartition("=")[0] or os.path.splitext(os.path.basename(x))[0], x.rpartition("=")[2]) for x in a.image or []], todo=a.todo, tried=a.tried))
+                         images=[(x.rpartition("=")[0] or os.path.splitext(os.path.basename(x))[0], x.rpartition("=")[2]) for x in a.image or []], todo=a.todo, tried=a.tried, eta=a.eta, final=a.done))
 
 
 def cmd_send(a):
@@ -339,6 +339,8 @@ def main(argv=None):
     x.add_argument("--ask", action="store_true", help="要他拍板")
     x.add_argument("--tried", default="", help="向他要账号、资金、登录这类条件时必填：自己试过什么、卡在哪一步")
     x.add_argument("--todo", action="store_true", help="不用选，但要他马上动手：发 Send me 卡片并加急")
+    x.add_argument("--eta", default="", metavar="21:50", help="还在做：几点给结果。直接发给他，到点没给会来催你；时间变了再说一次，写新的时间")
+    x.add_argument("--done", action="store_true", help="他交代的、答应过他的做完了：结果直接发给他")
     x.add_argument("--option", action="append", help="选项，推荐的放第一个")
     x.add_argument("--title")
     x.add_argument("--image", action="append", metavar="PRD 7.3.2=product_task/PR-01234/evidence/q1.png", help="「说明=路径」，贴在卡片下面，可以写几个，最多 5 张")

@@ -116,8 +116,8 @@ class Talk:
                 return (self.st.read(box).get(meta[key]) or {}).get("state") == "open"
         return True
 
-    def say(self, req, text, ask=False, options=(), title="", color=None, replace=(), images=(), todo=False, tried=""):
-        """→ 说明写到了哪。ask = 要使用者拍板；todo = 不用选，但要他马上动手（进会、别点确认），也发 Send me 并加急。都不是的只写看板。images = [(说明, 路径)]"""
+    def say(self, req, text, ask=False, options=(), title="", color=None, replace=(), images=(), todo=False, tried="", eta="", final=False):
+        """→ 说明写到了哪。eta = 还在做，几点给结果（记下来，到点没给会催）；final = 答应的做完了。这两种都直接发给他。ask = 要使用者拍板；todo = 不用选，但要他马上动手（进会、别点确认），也发 Send me 并加急。都不是的只写看板。images = [(说明, 路径)]"""
         text, options = text.strip(), [OPT_RE.sub("", o).strip() for o in options]
         if options and re.search(r"^[ \t]*A[.、:：)）]", text, re.M):
             raise Refused(REWRITE, "没发，先改：\n- 正文里又写了一遍选项。选项只写在 --option 里，字母会自动加；每个选项把后果也写上")
@@ -131,6 +131,17 @@ class Talk:
         if tried.strip():
             text = "%s\n\n自己试过：%s" % (text, tried.strip())
             full = text + "".join("\n%s. %s" % ("ABCDEFG"[i], o) for i, o in enumerate(options))
+        own = T.OWN_RULE_RE.search(T.visible(full))
+        if own:
+            raise Refused(REWRITE, "没发：「%s」。规则不自己加再请他认。PRD、现行规则、同类页面有依据的，直接写并注明出处；没依据又必须定的，攒成一次用 --ask 给选项；不是必须的，从 PRD 里拿掉" % own.group(0))
+        settle = ask and any(T.FINAL_OPT_RE.match(o) for o in options)
+        again = settle and [k for k, v in self.st.read("asks").items() if v["req"] == req and any(T.FINAL_OPT_RE.match(o) for o in v.get("options") or [])]
+        if settle and T.unfinished(text):
+            raise Refused(REWRITE, "没发：还有没做完的（「%s」），先做完再请他定稿。定稿只请一次" % T.unfinished(text))
+        still = [k for k in again or [] if k in self.open_asks(req) and k not in replace]
+        if still:
+            raise Refused(REWRITE, "没发：请他定稿的 %s 还开着。内容更新了就加 --replace %s 换掉旧的，不另发一张" % (still[0], still[0]))
+        due = self.due(eta)
         if options and not 2 <= len(options) <= 5:
             raise Refused(REWRITE, "选项给 2 到 5 个，推荐的放第一个")
         if replace and not ask:
@@ -139,8 +150,12 @@ class Talk:
         if len(images) > self.cfg["say"]["max_images"]:
             raise Refused(REWRITE, "一张卡片最多带 %d 张图，只留要他看的那几处" % self.cfg["say"]["max_images"])
         images = self.images(images)
-        waiting = self.unanswered(req)
-        if not (waiting or ask or todo) and sum(x["req"] == req for x in self.st.tail("said", time.time() - 3600)) >= self.cfg["say"]["max_per_hour"]:
+        waiting, job = self.unanswered(req), self.st.read("jobs").get(req)
+        self.keep_word(full, waiting, job, ask or todo, due, final)
+        if due and clock.fmt(self.cfg, due)[-5:] not in full:
+            line = "\n\n%s 给结果。" % clock.fmt(self.cfg, due)
+            text, full = text + line, full + line
+        if not (waiting or ask or todo or due or final) and sum(x["req"] == req for x in self.st.tail("said", time.time() - 3600)) >= self.cfg["say"]["max_per_hour"]:
             raise Refused(FAIL, "一小时里说得太多了，攒成一条再说")
         aid, meta = "", {"req": req}
         if ask:
@@ -154,14 +169,16 @@ class Talk:
         done = []
         if req != "POOL" and self.board.say(req, full + foot):
             done.append("任务评论")
-        if ask or todo or waiting or images or req == "POOL" or not done:
+        if ask or todo or waiting or due or final or images or req == "POOL" or not done:
             body = "%s%s%s%s" % (T.bold(first), "\n" + rest if rest else "", "\n\n截图在这张卡片下面，%d 张。" % len(images) if images else "", foot)
-            mid = self.card(head, body, color or ("orange" if ask or todo else "blue"), reply_to=(waiting or {}).get("reply_to"), urgent=ask or todo, **meta)
+            mid = self.card(head, body, color or ("orange" if ask or todo else "green" if final else "blue"), reply_to=(waiting or job or {}).get("reply_to"), urgent=(ask or todo) and not again, **meta)
             done.append("Send me")
             lost = self.pics(mid, images, **meta)
             if lost:
                 done[-1] += "（图没贴上：%s。把图传到任务附件，不要重发这条）" % lost
         self.st.log("said", {"req": req, "text": full[:500], "ask": aid})
+        if due or job and (final or ask or todo):
+            self.owe(req, due, waiting or job or {}, job)
         if replace:
             self.close(req, replace, "换成了 %s" % aid, aid)
         if ask:
@@ -169,6 +186,41 @@ class Talk:
         elif req != "POOL":
             self.board.progress(req, T.visible(first), self.wait_text(req))
         return "已写到%s%s" % ("、".join(done), "，编号 %s" % aid if aid else "" if "任务评论" != "、".join(done) else "。只在看板上，他不会收到提醒；这条要他马上动手的话，加 --todo 再说一次")
+
+    # ---- 答应了几点给结果：记着，不用他来问
+    def due(self, eta):
+        eta = (eta or "").strip()
+        if not eta:
+            return 0
+        try:
+            ts = clock.parse(self.cfg, eta)
+        except ValueError:
+            raise Refused(FAIL, "--eta 写成 21:50 或 2026-12-31 10:00")
+        if ts <= time.time() or len(eta) <= 5 and ts - time.time() > 20 * 3600:     # 只写钟点、已经过了的会算成明天
+            raise Refused(FAIL, "--eta %s 已经过了，写还能做到的时间；真是明天就把日期写上" % eta)
+        return ts
+
+    def keep_word(self, text, waiting, job, wants, due, final):
+        """他交代的事没完，就得说几点给；他问进度，只答进度。"""
+        if due and final:
+            raise Refused(FAIL, "--eta 是还没做完，--done 是做完了，只写一个")
+        if waiting and wants and len(waiting["text"]) < 60 and T.ASK_PROGRESS_RE.search(waiting["text"]):
+            raise Refused(REWRITE, "没发：他在问进度（「%s」），先只答进度：做完了什么、还剩什么、几点好（--eta），做完了就 --done。要他定的，答完再单独问" % waiting["text"][:30])
+        if wants or due or final:
+            return
+        if job:
+            raise Refused(REWRITE, "没发：你答应过 %s 给他结果。做完了加 --done；没做完加 --eta 新的时间，写清做完几项、还剩几项、为什么变" % clock.fmt(self.cfg, job["due"]))
+        m = waiting and T.PROMISE_RE.search(T.visible(text))
+        if m:
+            raise Refused(REWRITE, "没发：「%s」说明还没做完，加 --eta 写几点给结果，例如 --eta 21:50。你这边已经没有要做的了，加 --done" % m.group(0)[:24])
+
+    def owe(self, req, due, src, job):
+        """记下答应的时间；due = 0 就是还清了。"""
+        with self.st.edit("jobs") as d:
+            d.pop(req, None)
+            if due:
+                same = job and due <= job["due"] + 600      # 时间没怎么变：中途已经报过的不再催
+                d[req] = {"due": due, "at": time.time(), "start": (job or {}).get("start") or time.time(), "text": (src.get("text") or "")[:200], "reply_to": src.get("reply_to"), "mid": same and job.get("mid") or 0}
 
     # ---- 收掉过时的选择题、草稿
     @staticmethod

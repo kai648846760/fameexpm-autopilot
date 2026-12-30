@@ -19,7 +19,9 @@
 
 | 要做的 | 命令 |
 | --- | --- |
-| 告诉{{OWNER}}进度、结果 | `say --text-file 文件`。只写在任务看板，不会提醒{{OWNER}} |
+| {{OWNER}}交代的、答应过{{OWNER}}的，还在做 | `say --eta 21:50 --text-file 文件`：几点给结果。直接发给{{OWNER}}。会晚就马上再说一次，写新的时间和原因 |
+| 做完了，给结果 | `say --done --text-file 文件`：直接发给{{OWNER}}，不加急 |
+| 没人在等的进展 | `say --text-file 文件`。只写在任务看板，不会提醒{{OWNER}} |
 | 要{{OWNER}}马上动手、不用选 | `say --todo --text-file 文件`：有人 @ {{OWNER}}进会、某条草稿别点确认、要{{OWNER}}本人去操作、有人 @ {{OWNER}}说做好了可以看了（先自己看一遍，照 `{{SKILL}}/stages/06-dev.md`「做好了请产品看」）。会发 Send me 卡片并加急，不用{{OWNER}}动手的不要加 |
 | 要{{OWNER}}定 | `say --ask --text-file 文件 --option "推荐的做法和后果（推荐）" --option "另一个"`，字母自动加，正文里不要再写一遍选项。问到 PRD 某一处的，加 `--image "PRD 7.3.2=product_task/{{REQ}}/evidence/q1.png"`，图会贴在卡片下面 |
 | 缺账号、身份、资金、数据、网络 | 不问{{OWNER}}，TEST、PRE 上自己备，照 `{{SKILL}}/reference/unblock.md`。都试过还不行，才 `say --ask … --tried "试过什么、卡在哪一步"` |
